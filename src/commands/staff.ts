@@ -227,8 +227,10 @@ export async function handleStaff(i:Interaction) {
           await db`DELETE FROM staff_sessions WHERE id=${s.id} AND applicant=${i.user.id}`;
         }
       }
+      if(i.user.id!==guild.ownerId){
       const [allowed]=await db`INSERT INTO staff_restart_limits (applicant,next_start) VALUES (${i.user.id},NOW()+INTERVAL '5 minutes') ON CONFLICT (applicant) DO UPDATE SET next_start=EXCLUDED.next_start WHERE staff_restart_limits.next_start<=NOW() RETURNING applicant`;
       if(!allowed){const [limit]=await db`SELECT next_start FROM staff_restart_limits WHERE applicant=${i.user.id}`;throw new StaffError("You've been rate limited. Please try again <t:"+Math.floor(new Date(limit.next_start).getTime()/1000)+":R>.");}
+      }
       const session=crypto.randomUUID();
       await db`DELETE FROM staff_sessions WHERE expires<=NOW() OR applicant=${i.user.id}`;
       const [created]=await db`INSERT INTO staff_sessions (id,applicant,position,expires) VALUES (${session},${i.user.id},${n},NOW()+INTERVAL '1 hour') RETURNING expires`;
@@ -251,7 +253,7 @@ export async function handleStaff(i:Interaction) {
       try {
         const [s]=await db`DELETE FROM staff_sessions WHERE applicant=${i.user.id} AND EXISTS (SELECT 1 FROM staff_sessions AS current_session WHERE current_session.id=${session} AND current_session.applicant=${i.user.id}) RETURNING id`;
         if(!s)throw new StaffError("This application session is no longer active.");
-        const [limit]=await db`SELECT next_start FROM staff_restart_limits WHERE applicant=${i.user.id} AND next_start>NOW()`;
+        const [limit]=i.user.id===guild.ownerId?[]:await db`SELECT next_start FROM staff_restart_limits WHERE applicant=${i.user.id} AND next_start>NOW()`;
         await i.reply({content:"Your application has been cancelled."+(limit?" You can reopen an application <t:"+Math.floor(new Date(limit.next_start).getTime()/1000)+":R>.":" You can start a new application from the recruitment panel."),components:[],embeds:[]});
       }finally{locks.delete(key);}
       return;
