@@ -129,7 +129,7 @@ export async function handleApplicationMessage(m:Message) {
 class StaffError extends Error {}
 const locks = new Set<string>();
 await db`CREATE TABLE IF NOT EXISTS staff_restart_limits (applicant TEXT PRIMARY KEY, next_start TIMESTAMPTZ NOT NULL)`;
-export const staffCommand = new SlashCommandBuilder().setName("staffapp").setDescription("Publish or update staff recruitment").setDefaultMemberPermissions(P.Administrator);
+export const staffCommand = new SlashCommandBuilder().setName("staffapp").setDescription("Publish, update or reset staff recruitment").setDefaultMemberPermissions(P.Administrator).addStringOption(o=>o.setName("action").setDescription("Recruitment action").addChoices({name:"Publish or update",value:"publish"},{name:"Reset all applications",value:"reset"}));
 async function openings(guild:string, position:number) {
   const result = await db`SELECT COUNT(*)::int AS n FROM staff_applications WHERE guild=${guild} AND position=${position} AND status IN ('accepted','accepting')`;
   return Math.max(0, roles[position].slots - Number(result[0].n));
@@ -173,6 +173,16 @@ export async function handleStaff(i:Interaction) {
     if(i.isChatInputCommand()&&i.commandName==="staffapp") {
       await i.deferReply({flags:MessageFlags.Ephemeral});
       if(!i.inGuild()||!i.memberPermissions?.has(P.Administrator))throw new StaffError("Administrator required.");
+      if(i.options.getString("action")==="reset"){
+        await db.begin(async tx=>{
+          await tx`DELETE FROM staff_applications WHERE guild=${guild.id}`;
+          await tx`DELETE FROM staff_sessions`;
+          await tx`DELETE FROM staff_restart_limits`;
+        });
+        await refreshStaffPanel(guild).catch(console.error);
+        await i.editReply("All staff applications, active sessions and reopening cooldowns have been reset.");
+        return;
+      }
       if(!i.channel?.isSendable())throw new StaffError("Use a text channel.");
       const p=(await db`SELECT * FROM staff_panels WHERE guild=${guild.id}`)[0];
       if(p)await refreshStaffPanel(guild);
