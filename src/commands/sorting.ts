@@ -35,6 +35,8 @@ function sortingPayload() {
   const row=new ActionRowBuilder<ButtonBuilder>().addComponents(...houses.map(h=>new ButtonBuilder().setCustomId("sorting:"+h.name).setLabel("House "+h.name).setEmoji(h.emoji).setStyle(ButtonStyle.Secondary)));
   return {embeds:[new EmbedBuilder().setTitle("✦ The Sorting Ceremony").setDescription(description).setColor(0x7564a5)],components:[row]};
 }
+// On Railway deployment, refresh the existing /sorting message only when this module changes.
+// Other commands and ordinary restarts do not trigger a message edit if the saved hash matches.
 export async function refreshSortingOnDeployment(guild:Guild) {
   if(!Bun.env.RAILWAY_DEPLOYMENT_ID || !panel(guild.id)) return;
   const hash=new Bun.CryptoHasher("sha256");
