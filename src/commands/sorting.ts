@@ -1,4 +1,4 @@
-import { Database } from "bun:sqlite";
+import { SQL } from "bun";
 import { ChannelType, EmbedBuilder, PermissionFlagsBits, SlashCommandBuilder, type ChatInputCommandInteraction, type GuildMember, ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags, type ButtonInteraction, type Guild, type Message } from "discord.js";
 import { environment } from "../config/environment";
 
@@ -8,13 +8,13 @@ const houses = [
   { name: "JYP", emoji: "💚", color: 0x39b86b },
   { name: "HYBE", emoji: "💜", color: 0x9364d9 },
 ] as const;
-const db = new Database(Bun.env.SORTING_DB_PATH || "sorting.sqlite", { create: true });
-db.run("CREATE TABLE IF NOT EXISTS sorting (guild TEXT PRIMARY KEY, channel TEXT NOT NULL, message TEXT NOT NULL, roles TEXT NOT NULL)");
-db.run("DROP TABLE IF EXISTS membership");
-db.run("DROP TABLE IF EXISTS sorting_deployments");
-db.run("CREATE TABLE IF NOT EXISTS sorting_versions (guild TEXT PRIMARY KEY, version TEXT NOT NULL)");
+const databaseUrl = Bun.env.DATABASE_URL;
+if (!databaseUrl) throw new Error("Missing environment variable: DATABASE_URL");
+const db = new SQL(databaseUrl);
+await db`CREATE TABLE IF NOT EXISTS sorting (guild TEXT PRIMARY KEY, channel TEXT NOT NULL, message TEXT NOT NULL, roles TEXT NOT NULL)`;
+await db`CREATE TABLE IF NOT EXISTS sorting_versions (guild TEXT PRIMARY KEY, version TEXT NOT NULL)`;
 type Panel = { channel: string; message: string; roles: string };
-const panel = (guild: string) => db.query<Panel, [string]>("SELECT channel,message,roles FROM sorting WHERE guild=?").get(guild);
+const panel = async (guild: string): Promise<Panel | undefined> => (await db`SELECT channel,message,roles FROM sorting WHERE guild=${guild}`)[0];
 const locks = new Set<string>();
 const description = [
 "Welcome, trainee! Before beginning your journey, you must pledge your allegiance to one of our four houses.",
@@ -38,20 +38,20 @@ function sortingPayload() {
 // On Railway deployment, refresh the existing /sorting message only when this module changes.
 // Other commands and ordinary restarts do not trigger a message edit if the saved hash matches.
 export async function refreshSortingOnDeployment(guild:Guild) {
-  if(!panel(guild.id)) { console.warn("Sorting refresh skipped: saved panel missing. Database:", db.filename); return; }
+  if(!(await panel(guild.id))) { console.warn("Sorting refresh skipped: saved panel missing."); return; }
   const hash=new Bun.CryptoHasher("sha256");
   hash.update(await Bun.file(import.meta.path).text());
   const version=hash.digest("hex");
-  const previous=db.query<{version:string},[string]>("SELECT version FROM sorting_versions WHERE guild=?").get(guild.id);
+  const previous=(await db`SELECT version FROM sorting_versions WHERE guild=${guild.id}`)[0] as {version:string}|undefined;
   if(previous?.version===version) { console.log("Sorting source unchanged; no message edit."); return; }
   console.log("Sorting source changed; updating existing ceremony.");
   const updated=await refreshSortingPanel(guild);
   if(!updated) throw new Error("Sorting panel update did not complete.");
   console.log("Sorting ceremony updated:",updated.id);
-  db.run("INSERT OR REPLACE INTO sorting_versions VALUES (?,?)",[guild.id,version]);
+  await db`INSERT INTO sorting_versions (guild,version) VALUES (${guild.id},${version}) ON CONFLICT (guild) DO UPDATE SET version=EXCLUDED.version`;
 }
 export async function refreshSortingPanel(guild:Guild):Promise<Message|null> {
-  const p=panel(guild.id);
+  const p=await panel(guild.id);
   if(!p) { console.warn("No saved sorting panel; configure persistent storage and run setup."); return null; }
   const channel=await guild.channels.fetch(p.channel);
   if(!channel?.isTextBased()) throw new Error("Saved sorting channel is unavailable.");
@@ -102,14 +102,14 @@ export async function handleSorting(i:ChatInputCommandInteraction) {
         roles[h.name]=role.id;
       }
       if(new Set(Object.values(roles)).size!==4) throw new Error("Choose four distinct roles.");
-      const old=panel(i.guildId);
+      const old=await panel(i.guildId);
       if(old && JSON.stringify(JSON.parse(old.roles))!==JSON.stringify(roles)) throw new Error("Existing house role mapping cannot be changed by setup.");
       const msg=old ? await refreshSortingPanel(i.guild!) : await i.channel.send(sortingPayload());
       if(!msg) throw new Error("Existing ceremony could not be found.");
-      db.run("INSERT OR REPLACE INTO sorting VALUES (?,?,?,?)",[i.guildId,msg.channelId,msg.id,JSON.stringify(roles)]);
+      await db`INSERT INTO sorting (guild,channel,message,roles) VALUES (${i.guildId},${msg.channelId},${msg.id},${JSON.stringify(roles)}) ON CONFLICT (guild) DO UPDATE SET channel=EXCLUDED.channel,message=EXCLUDED.message,roles=EXCLUDED.roles`;
       await i.editReply(old?"Existing sorting ceremony updated.":"Sorting ceremony published.");
     } else {
-      const p=panel(i.guildId); if(!p) throw new Error("Set up sorting first.");
+      const p=await panel(i.guildId); if(!p) throw new Error("Set up sorting first.");
       const member=await i.guild!.members.fetch({user:i.options.getUser("member",true).id,force:true});
       const name=i.options.getString("house",true);
       const key=i.guildId+":"+member.id;
@@ -124,7 +124,7 @@ export async function onHouseButton(i:ButtonInteraction) {
   if(!i.customId.startsWith("sorting:")) return;
   await i.deferReply({flags:MessageFlags.Ephemeral});
   const guild=i.guild;
-  const p=panel(environment.guildId);
+  const p=await panel(environment.guildId);
   const h=houses.find(h=>i.customId==="sorting:"+h.name);
   if(!guild || guild.id!==environment.guildId || !p || p.message!==i.message.id || p.channel!==i.channelId || !h) {
     await i.editReply("This sorting ceremony is inactive. Please use the latest ceremony or contact staff.");
