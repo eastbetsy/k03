@@ -9,3 +9,5 @@ client.on(Events.InteractionCreate, i => { void onInteraction(i).catch(console.e
 client.on(Events.MessageReactionAdd,(r,u)=>{void onHouseReaction(r,u).catch(console.error);});
 client.on(Events.GuildMemberAdd,m=>{void restoreHouse(m).catch(console.error);});
 await client.login(environment.token);
+
+// Railway deployment entry point.
