@@ -21,10 +21,10 @@ const description = [
 "Your house should represent the entertainment company whose groups, idols, soloists, and artists you listen to, follow, and support the most. Consider your ultimate biases, favorite discographies, and the artists whose comebacks, releases, and activities you find yourself anticipating most often.",
 "If you support artists across multiple companies, choose the house you feel most connected to overall.",
 "## The Four Houses",
-"🩷 **House SM**\nFor supporters of artists under SM Entertainment.",
-"🖤 **House YG**\nFor supporters of artists under YG Entertainment.",
-"💚 **House JYP**\nFor supporters of artists under JYP Entertainment.",
-"💜 **House HYBE**\nFor supporters of artists across HYBE and its subsidiary labels.",
+"🩷 **SM House**\nFor supporters of artists under SM Entertainment.",
+"🖤 **YG House**\nFor supporters of artists under YG Entertainment.",
+"💚 **JYP House**\nFor supporters of artists under JYP Entertainment.",
+"💜 **HYBE House**\nFor supporters of artists across HYBE and its subsidiary labels.",
 "### Unsure which house to join?",
 "Visit <#1579003358390386802> to explore the groups, idols, soloists, and artists affiliated with each entertainment company. Use the directory as a reference to determine which house best represents your interests.",
 "### Before You Choose",
@@ -32,7 +32,7 @@ const description = [
 ].join("\n\n");
 
 function sortingPayload() {
-  const row=new ActionRowBuilder<ButtonBuilder>().addComponents(...houses.map(h=>new ButtonBuilder().setCustomId("sorting:"+h.name).setLabel("House "+h.name).setEmoji(h.emoji).setStyle(ButtonStyle.Secondary)));
+  const row=new ActionRowBuilder<ButtonBuilder>().addComponents(...houses.map(h=>new ButtonBuilder().setCustomId("sorting:"+h.name).setLabel(h.name+" House").setEmoji(h.emoji).setStyle(ButtonStyle.Secondary)));
   return {embeds:[new EmbedBuilder().setTitle("✦ The Sorting Ceremony").setDescription(description).setColor(0x7564a5)],components:[row]};
 }
 // On Railway deployment, refresh the existing /sorting message only when this module changes.
@@ -113,7 +113,7 @@ export async function handleSorting(i:ChatInputCommandInteraction) {
       if(locks.has(key)) throw new Error("A house assignment is already in progress.");
       locks.add(key);
       try { await assign(member,name,JSON.parse(p.roles)); } finally { locks.delete(key); }
-      await i.editReply("Transferred "+member.user.tag+" to House "+name+". Ticket: "+i.options.getString("ticket",true));
+      await i.editReply("Transferred "+member.user.tag+" to "+name+" House. Ticket: "+i.options.getString("ticket",true));
     }
   } catch(e) { console.error(e); await i.editReply("Sorting failed: "+(e instanceof Error?e.message:String(e))); }
 }
@@ -135,11 +135,11 @@ export async function onHouseButton(i:ButtonInteraction) {
     const roles:Record<string,string>=JSON.parse(p.roles);
     const held=houses.filter(h=>member.roles.cache.has(roles[h.name]));
     if(held.length) {
-      await i.editReply(held.length===1 && held[0].name===h.name ? "You already belong to House "+h.name+"." : "Your house selection is locked. Open a support ticket to request a transfer.");
+      await i.editReply(held.length===1 && held[0].name===h.name ? "You already belong to "+h.name+" House." : "Your house selection is locked. Open a support ticket to request a transfer.");
       return;
     }
     const groups=await assign(member,h.name,roles);
-    await i.editReply({embeds:[new EmbedBuilder().setTitle(h.emoji+" Welcome to House "+h.name+"!").setColor(h.color).setDescription("You have officially been sorted into <@&"+roles[h.name]+">.\n\n"+(groups.length?"You now have access to the following categories and channels:":"No additional channels were unlocked."))],allowedMentions:{parse:[]}});
+    await i.editReply({embeds:[new EmbedBuilder().setTitle(h.emoji+" Welcome to "+h.name+" House!").setColor(h.color).setDescription("You have officially been sorted into <@&"+roles[h.name]+">.\n\n"+(groups.length?"You now have access to the following categories and channels:":"No additional channels were unlocked."))],allowedMentions:{parse:[]}});
     for(const group of groups) {
       const lines=group.split("\n"); const heading=lines.shift()!;
       let chunk=heading;
