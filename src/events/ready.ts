@@ -19,29 +19,14 @@ async function createStaffRoles(guild: Guild) {
     { name: "Keeper", permissions: [P.EmbedLinks, P.AttachFiles] },
     { name: "Apprentice", permissions: [] },
   ];
-  const roles = await guild.roles.fetch();
-  // Create missing staff roles from lowest to highest; preserve existing roles and assignments.
-  for (const definition of [...definitions].reverse()) {
-    if (roles.some(role => role.name.toLowerCase() === definition.name.toLowerCase())) continue;
-    if (definition.name === "Gamekeeper") {
-      const old = roles.find(role => role.name.toLowerCase() === "gameskeeper");
-      if (old) {
-        await old.edit({ name: definition.name, permissions: definition.permissions, reason: "Staff role setup" });
-        continue;
-      }
-    }
-    await guild.roles.create({ ...definition, hoist: true, reason: "Staff role setup" });
-  }
   const current = await guild.roles.fetch();
   const staff = definitions.map(d => current.find(role => role.name.toLowerCase() === d.name.toLowerCase()));
   if (staff.some(role => !role || !role.editable)) throw new Error("Staff roles missing or above bot hierarchy");
   const ordered = staff.map(role => role!);
-  for (const role of ordered) if (!role.hoist) await role.setHoist(true,"Display staff roles separately");
 
-  const council = current.find(role=>role.name.toLowerCase()==="house council") ??
-    await guild.roles.create({name:"House Council",permissions:[],hoist:false,reason:"Shared staff access"});
+  const council = current.find(role=>role.name.toLowerCase()==="house council");
+  if (!council) throw new Error("Missing House Council role");
   if (!council.editable) throw new Error("House Council role is above bot hierarchy");
-  if (council.hoist) await council.setHoist(false);
   const staffIds = new Set(ordered.map(role=>role.id));
   const syncMember = async (member: import("discord.js").GuildMember) => {
     const isStaff = member.roles.cache.some(role=>staffIds.has(role.id));
