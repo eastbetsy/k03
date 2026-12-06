@@ -94,26 +94,6 @@ export async function onReady(client: Client<true>) {
   const guild = await client.guilds.fetch(environment.guildId);
   await guild.commands.set([sortingCommand.toJSON(), staffCommand.toJSON()]);
   await refreshSortingOnDeployment(guild).catch(e=>console.error("Sorting panel refresh failed",e));
-  await (async () => {
-    const staffNames = ["Headmaster","Deputy Headmaster","High Council","Head Prefect","Prefect","Head of House","Gamekeeper","Keeper","Apprentice","House Council"];
-    const rankNames = ["K:03 Legend","Industry Icon","Global Superstar","Daesang Winner","Chart Topper","Main Event","Established Idol","Super Rookie","Rising Star","Rookie","Pre-Debut","Trainee","Auditionee"];
-    const roles = await guild.roles.fetch();
-    const bot = await guild.members.fetchMe();
-    const top = bot.roles.highest;
-    const lookup = (name:string) => roles.find(role=>role.name===name);
-    const staff = staffNames.map(lookup);
-    const ranks = rankNames.map(lookup);
-    if ([...staff,...ranks].some(role=>!role)) throw new Error("Missing existing staff or rank role");
-    const movableStaff = staff.filter(role=>role!.comparePositionTo(top)<0);
-    const ids = new Set([...staff,...ranks].map(role=>role!.id));
-    const remaining = [...roles.values()].filter(role=>role.id!==guild.id && role.comparePositionTo(top)<0 && !ids.has(role.id)).sort((a,b)=>b.comparePositionTo(a));
-    const desired = [...movableStaff,...remaining,...ranks].map(role=>role!);
-    const current = [...roles.values()].filter(role=>role.id!==guild.id && role.comparePositionTo(top)<0).sort((a,b)=>b.comparePositionTo(a));
-    if (desired.length!==current.length || ranks.some(role=>!role!.editable)) throw new Error("Rank hierarchy cannot be moved");
-    if (desired.every((role,i)=>role.id===current[i].id)) return;
-    await client.rest.patch(`/guilds/${guild.id}/roles`, {body:desired.map((role,i)=>({id:role.id,position:current[i].position})),reason:"Staff and rank hierarchy correction"});
-    console.log("Discord staff and rank hierarchy correction requested");
-  })().catch(e=>console.error("Discord role reorder failed",e));
   await createStaffRoles(guild).catch(e=>console.error("Staff role setup failed",e));
   await refreshOpenApplications(guild).catch(e=>console.error("Open application refresh failed",e));
   await refreshStaffPanel(guild).catch(e=>console.error("Staff panel refresh failed",e));
