@@ -19,7 +19,11 @@ function zoneName(z:string) {
 }
 function applicationIntro(position:number,expires:Date) {
   const role=roles[position];
-  return "**"+role.name+" Application**\n\nThank you for your interest in joining The K:03 Society staff team. "+role.description+" Please answer each question thoughtfully and honestly. Approved applicants begin as Apprentices.\n\n**Application Questions**\n"+role.questions.map((q,k)=>(k+1)+". "+q).join("\n")+"\n\nSend your answers directly in this DM using this template:\n```\nTime zone: America/New_York\n1. \n2. \n3. \n4. \n```\nUse your own IANA time zone (Region/City). Your application expires <t:"+Math.floor(expires.getTime()/1000)+":R>.";
+  return "**"+role.name+" Application**\n\nThank you for your interest in joining The K:03 Society staff team. "+role.description+" Please answer each question thoughtfully and honestly. Approved applicants begin as Apprentices.\n\n**Application Questions**\n"+role.questions.map((q,k)=>(k+1)+". "+q).join("\n")+"\n\nReply to each question directly in this DM, one at a time. Your application expires <t:"+Math.floor(expires.getTime()/1000)+":R>.\n\n"+questionPrompt(position,0);
+}
+function questionPrompt(position:number,step:number) {
+ const questions=roles[position].questions;
+ return step===0?"**Question 1 of "+(questions.length+1)+" — Time zone**\nEnter your IANA time zone (Region/City), e.g. America/New_York or Asia/Seoul.":"**Question "+(step+1)+" of "+(questions.length+1)+"**\n"+questions[step-1];
 }
 function cancelMenu(session:string) {
   return new ActionRowBuilder<ButtonBuilder>().addComponents(new ButtonBuilder().setCustomId("staff:cancel:"+session).setLabel("Cancel Application").setStyle(ButtonStyle.Danger));
@@ -80,23 +84,32 @@ function reviewMenu(id:string) {
 }
 export async function handleApplicationMessage(m:Message) {
  if(m.author.bot||m.inGuild())return;
-
- const sessions=await db`SELECT * FROM staff_sessions WHERE applicant=${m.author.id} AND expires>NOW() ORDER BY expires DESC`;
- if(!sessions.length)return;
- const s=sessions[0];
- const match=m.content.match(/^Time zone:\s*([^\n]+)\n\s*1\.\s*([\s\S]+?)\n\s*2\.\s*([\s\S]+?)\n\s*3\.\s*([\s\S]+?)\n\s*4\.\s*([\s\S]+)$/i);
- if(!match){await m.reply("Use the numbered answer template in your application DM.");return;}
- const zone=match[1].trim(),answers=match.slice(2).map(x=>x.trim());
- try{if(!zone.includes("/"))throw Error();new Intl.DateTimeFormat("en",{timeZone:zone});}catch{await m.reply("Enter a valid IANA time zone, such as Asia/Seoul.");return;}
- if(answers.some(x=>!x||x.length>900)){await m.reply("Each answer must contain 1–900 characters.");return;}
  const key=environment.guildId+":"+m.author.id;
  if(locks.has(key))return;
  locks.add(key);
  try{
- const [updated]=await db`UPDATE staff_sessions SET draft=${JSON.stringify({zone,answers})} WHERE id=${s.id} AND expires>NOW() RETURNING id`;
+ const [s]=await db`SELECT * FROM staff_sessions WHERE applicant=${m.author.id} AND expires>NOW() ORDER BY expires DESC LIMIT 1`;
+ if(!s)return;
+ const draft=s.draft?JSON.parse(s.draft):{zone:"",answers:[]};
+ const questions=roles[s.position].questions;
+ if(draft.answers.length>=questions.length){await m.reply("Your answers are ready for review. Use Submit Application or Edit Answers.");return;}
+ const answer=m.content.trim();
+ if(!draft.zone){
+   try{if(!answer.includes("/")||answer.length>100)throw Error();new Intl.DateTimeFormat("en",{timeZone:answer});}catch{await m.reply("Enter a valid IANA time zone, such as Asia/Seoul.");return;}
+   draft.zone=answer;
+ }else{
+   if(!answer||answer.length>900){await m.reply("Your answer must contain 1–900 characters.");return;}
+   draft.answers.push(answer);
+ }
+ const [updated]=await db`UPDATE staff_sessions SET draft=${JSON.stringify(draft)} WHERE id=${s.id} AND expires>NOW() RETURNING id`;
  if(!updated)return;
  const original=await m.channel.messages.fetch(s.dm_message);
- await original.edit({content:"**Review your "+roles[s.position].name+" application**",embeds:[new EmbedBuilder().setDescription("Time zone: "+zone+" — "+zoneName(zone)).addFields(roles[s.position].questions.map((q,k)=>({name:q,value:answers[k]})))],components:[reviewMenu(s.id),cancelMenu(s.id)],allowedMentions:{parse:[]}});
+ if(draft.answers.length<questions.length){
+   await m.reply({content:questionPrompt(s.position,draft.answers.length+1),allowedMentions:{parse:[],repliedUser:false}});
+   return;
+ }
+ await original.edit({content:"**Review your "+roles[s.position].name+" application**",embeds:[new EmbedBuilder().setDescription("Time zone: "+draft.zone+" — "+zoneName(draft.zone)).addFields(questions.map((q,k)=>({name:q,value:draft.answers[k]})))],components:[reviewMenu(s.id),cancelMenu(s.id)],allowedMentions:{parse:[]}});
+ await m.reply("All questions are complete. Review your answers in the application message above, then submit or edit them.");
  }finally{locks.delete(key);}
 }
 class StaffError extends Error {}
@@ -213,7 +226,7 @@ export async function handleStaff(i:Interaction) {
       const session=i.customId.split(":")[2];
       const [s]=await db`SELECT * FROM staff_sessions WHERE id=${session} AND applicant=${i.user.id} AND expires>NOW()`;
       if(!s)throw new StaffError("Application expired. Start again from the recruitment panel.");
-      if(!s.draft)throw new StaffError("Send your answers before submitting.");
+      if(!s.draft||JSON.parse(s.draft).answers.length!==roles[s.position].questions.length)throw new StaffError("Answer all questions before submitting.");
       const {zone,answers:submittedAnswers}=JSON.parse(s.draft);
       const n=Number(s.position);
       if(!zone||!zone.includes("/")||!(()=>{try{new Intl.DateTimeFormat("en",{timeZone:zone});return true;}catch{return false;}})())throw new StaffError("Enter a valid IANA time zone, such as America/New_York or Asia/Seoul. Reopen the application to try again.");
