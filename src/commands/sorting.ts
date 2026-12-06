@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { ChannelType, EmbedBuilder, PermissionFlagsBits, SlashCommandBuilder, type ChatInputCommandInteraction, type GuildMember, ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags, type ButtonInteraction } from "discord.js";
+import { ChannelType, EmbedBuilder, PermissionFlagsBits, SlashCommandBuilder, type ChatInputCommandInteraction, type GuildMember, ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags, type ButtonInteraction, type Guild, type Message } from "discord.js";
 import { environment } from "../config/environment";
 
 const houses = [
@@ -29,8 +29,23 @@ const description = [
 "- You may only belong to one house at a time.\n- You will represent your house in competitions, games, community events, and house point activities.\n- Your allegiance does not restrict which artists you can support or discuss within the community.\n- Your house assignment is permanent. Should you wish to transfer to another house, you must open a support ticket for staff approval."
 ].join("\n\n");
 
+function sortingPayload() {
+  const row=new ActionRowBuilder<ButtonBuilder>().addComponents(...houses.map(h=>new ButtonBuilder().setCustomId("sorting:"+h.name).setLabel("House "+h.name).setEmoji(h.emoji).setStyle(ButtonStyle.Secondary)));
+  return {embeds:[new EmbedBuilder().setTitle("✦ The Sorting Ceremony").setDescription(description).setColor(0x7564a5)],components:[row]};
+}
+export async function refreshSortingPanel(guild:Guild):Promise<Message|null> {
+  const p=panel(guild.id);
+  if(!p) { console.warn("No saved sorting panel; configure persistent storage and run setup."); return null; }
+  const channel=await guild.channels.fetch(p.channel);
+  if(!channel?.isTextBased()) throw new Error("Saved sorting channel is unavailable.");
+  const msg=await channel.messages.fetch(p.message);
+  if(msg.author.id!==guild.client.user.id) throw new Error("Saved sorting message is not owned by this bot.");
+  await msg.edit(sortingPayload());
+  if(msg.reactions.cache.size) await msg.reactions.removeAll().catch(e=>console.warn("Could not clear obsolete sorting reactions",e));
+  return msg;
+}
 export const sortingCommand = new SlashCommandBuilder().setName("sorting").setDescription("Manage the sorting ceremony").setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
-.addSubcommand(s => s.setName("setup").setDescription("Publish the sorting ceremony in this channel")
+.addSubcommand(s => s.setName("setup").setDescription("Publish or update the existing sorting ceremony")
 .addRoleOption(o=>o.setName("sm").setDescription("SM house role").setRequired(true))
 .addRoleOption(o=>o.setName("yg").setDescription("YG house role").setRequired(true))
 .addRoleOption(o=>o.setName("jyp").setDescription("JYP house role").setRequired(true))
@@ -72,10 +87,10 @@ export async function handleSorting(i:ChatInputCommandInteraction) {
       if(new Set(Object.values(roles)).size!==4) throw new Error("Choose four distinct roles.");
       const old=panel(i.guildId);
       if(old && JSON.stringify(JSON.parse(old.roles))!==JSON.stringify(roles)) throw new Error("Existing house role mapping cannot be changed by setup.");
-      const row=new ActionRowBuilder<ButtonBuilder>().addComponents(...houses.map(h=>new ButtonBuilder().setCustomId("sorting:"+h.name).setLabel("House "+h.name).setEmoji(h.emoji).setStyle(ButtonStyle.Secondary)));
-      const msg=await i.channel.send({embeds:[new EmbedBuilder().setTitle("✦ The Sorting Ceremony").setDescription(description).setColor(0x7564a5)],components:[row]});
-      db.run("INSERT OR REPLACE INTO sorting VALUES (?,?,?,?)",[i.guildId,i.channelId,msg.id,JSON.stringify(roles)]);
-      await i.editReply("Sorting ceremony published. Only the latest panel accepts selections.");
+      const msg=old ? await refreshSortingPanel(i.guild!) : await i.channel.send(sortingPayload());
+      if(!msg) throw new Error("Existing ceremony could not be found.");
+      db.run("INSERT OR REPLACE INTO sorting VALUES (?,?,?,?)",[i.guildId,msg.channelId,msg.id,JSON.stringify(roles)]);
+      await i.editReply(old?"Existing sorting ceremony updated.":"Sorting ceremony published.");
     } else {
       const p=panel(i.guildId); if(!p) throw new Error("Set up sorting first.");
       const member=await i.guild!.members.fetch({user:i.options.getUser("member",true).id,force:true});
