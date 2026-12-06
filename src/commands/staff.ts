@@ -157,8 +157,22 @@ export async function handleStaff(i:Interaction) {
       const n=Number(i.values[0]);
       if(!p||p.message!==i.message.id||!roles[n]||!await openings(guild.id,n))throw new StaffError("This position is unavailable.");
       await i.deferReply({flags:MessageFlags.Ephemeral});
-      const [active]=await db`SELECT id FROM staff_sessions WHERE applicant=${i.user.id} AND expires>NOW()`;
-      if(active)throw new StaffError("You already have an open application. Continue it in your DMs or cancel it first.");
+      const active=await db`SELECT * FROM staff_sessions WHERE applicant=${i.user.id} AND expires>NOW()`;
+      if(active.length){
+        const dm=await i.user.createDM();
+        for(const s of active){
+          let message;
+          try {
+            if(s.dm_message)message=await dm.messages.fetch({message:s.dm_message,force:true});
+            else {
+              const recent=await dm.messages.fetch({limit:100});
+              message=recent.find(m=>m.author.id===i.client.user.id&&m.components.some(row=>"components" in row&&row.components.some(component=>"customId" in component&&component.customId==="staff:cancel:"+s.id)));
+            }
+          }catch(e){if(Number((e as {code?:number})?.code)!==10008)throw e;}
+          if(message&&message.author.id===i.client.user.id&&message.components.some(row=>"components" in row&&row.components.some(component=>"customId" in component&&component.customId==="staff:cancel:"+s.id)))throw new StaffError("You already have an open application. Continue it in your DMs or cancel it first.");
+          await db`DELETE FROM staff_sessions WHERE id=${s.id} AND applicant=${i.user.id}`;
+        }
+      }
       const [allowed]=await db`INSERT INTO staff_restart_limits (applicant,next_start) VALUES (${i.user.id},NOW()+INTERVAL '5 minutes') ON CONFLICT (applicant) DO UPDATE SET next_start=EXCLUDED.next_start WHERE staff_restart_limits.next_start<=NOW() RETURNING applicant`;
       if(!allowed){const [limit]=await db`SELECT next_start FROM staff_restart_limits WHERE applicant=${i.user.id}`;throw new StaffError("Your application is not open. You can start another application <t:"+Math.floor(new Date(limit.next_start).getTime()/1000)+":R>.");}
       const session=crypto.randomUUID();
