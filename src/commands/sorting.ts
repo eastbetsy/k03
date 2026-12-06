@@ -38,9 +38,7 @@ function sortingPayload() {
 export async function refreshSortingOnDeployment(guild:Guild) {
   if(!Bun.env.RAILWAY_DEPLOYMENT_ID || !panel(guild.id)) return;
   const hash=new Bun.CryptoHasher("sha256");
-  for(const path of ["./sorting.ts","../events/interaction.ts","../events/ready.ts","../index.ts"]) {
-    hash.update(await Bun.file(new URL(path,import.meta.url)).text());
-  }
+  hash.update(await Bun.file(import.meta.url.startsWith("file:") ? new URL(import.meta.url) : import.meta.path).text());
   const version=hash.digest("hex");
   const previous=db.query<{version:string},[string]>("SELECT version FROM sorting_versions WHERE guild=?").get(guild.id);
   if(previous?.version===version) return;
