@@ -93,9 +93,13 @@ export async function handleSorting(i:ChatInputCommandInteraction) {
 }
 export async function onHouseReaction(reaction:MessageReaction|PartialMessageReaction,user:User|PartialUser) {
   if(user.bot) return;
-  const guild=reaction.message.guild;
-  if(!guild || guild.id!==environment.guildId) return;
-  const p=panel(guild.id); if(!p || p.message!==reaction.message.id) return;
+  const p=panel(environment.guildId);
+  if(!p) { console.warn("Sorting panel not configured; run /sorting setup and check persistent database storage."); return; }
+  if(p.message!==reaction.message.id || p.channel!==reaction.message.channelId) return;
+  if(reaction.partial) reaction=await reaction.fetch();
+  const message=reaction.message.partial ? await reaction.message.fetch() : reaction.message;
+  const guild=message.guild ?? await message.client.guilds.fetch(environment.guildId);
+  if(guild.id!==environment.guildId) return;
   const h=houses.find(h=>h.emoji===reaction.emoji.name); if(!h) return;
   const key=guild.id+":"+user.id; if(locks.has(key)) return;
   locks.add(key);
@@ -122,8 +126,12 @@ export async function onHouseReaction(reaction:MessageReaction|PartialMessageRea
     }
       delivered=true;
     } catch(e) { console.warn("Could not DM house confirmation",e); }
-    const channel=reaction.message.channel;
+    const channel=message.channel;
     if(channel.isSendable()) await channel.send({content:"<@"+user.id+">, "+(delivered?"your house assignment is complete. Your confirmation has been sent via DM.":"your house assignment is complete, but I could not deliver the full confirmation via DM. Please check your DM settings."),allowedMentions:{users:[user.id]}}).catch(e=>console.warn("Could not post DM delivery status",e));
+  } catch(e) {
+    console.error("Sorting reaction failed",e);
+    const channel=message.channel;
+    if(channel.isSendable()) await channel.send({content:"<@"+user.id+">, I could not complete the sorting request. Please contact staff.",allowedMentions:{users:[user.id]}}).catch(console.error);
   } finally { locks.delete(key); }
 }
 export async function restoreHouse(member:GuildMember) {
