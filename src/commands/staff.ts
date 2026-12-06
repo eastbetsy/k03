@@ -20,11 +20,13 @@ function zoneName(z:string) {
 }
 function applicationIntro(position:number,expires:Date) {
   const role=roles[position];
-  return "**"+role.name+" Application**\n\nThank you for your interest in joining The K:03 Society staff team. "+role.description+" Please answer each question thoughtfully and honestly. Approved applicants begin as Apprentices.\n\n**Application Questions**\n"+role.questions.map((q,k)=>(k+1)+". "+q).join("\n")+"\n\nReply to each question directly in this DM, one at a time. Your application expires <t:"+Math.floor(expires.getTime()/1000)+":R>.\n\n"+questionPrompt(position,0);
+  return "**"+role.name+" Application**\n\nThank you for your interest in joining The K:03 Society staff team. "+role.description+" Please answer each question thoughtfully and honestly. Approved applicants begin as Apprentices.\n\n**Application Questions**\n"+role.questions.map((q,k)=>(k+1)+". "+q).join("\n")+"\n\nReply to each question directly in this DM, one at a time. Your application expires <t:"+Math.floor(expires.getTime()/1000)+":R>.\n\n";
 }
-function questionPrompt(position:number,step:number) {
- const questions=roles[position].questions;
- return step===0?"**Question 1 of "+(questions.length+1)+" — Time zone**\nWhat is your time zone? (e.g. EST, PST, GMT, CET, IST, KST or UTC+8)":"**Question "+(step+1)+" of "+(questions.length+1)+"**\n"+questions[step-1];
+function questionEmbed(position:number,step:number) {
+ const role=roles[position], total=role.questions.length+1;
+ return new EmbedBuilder().setTitle(role.name+" Application").setColor(0x7564a5)
+ .setDescription("*Question "+(step+1)+" of "+total+"*\n\n**"+(step===0?"What is your time zone?**\n(e.g. EST, GMT, KST)":role.questions[step-1]+"**")+"\n\nReply directly to this message with your answer.\n\n`"+"■".repeat(step+1)+"□".repeat(total-step-1)+"` "+Math.round((step+1)/total*100)+"% progress")
+ .setFooter({text:"The K:03 Society • Staff Recruitment"});
 }
 function cancelMenu(session:string,review=false) {
   return new ActionRowBuilder<ButtonBuilder>().addComponents(new ButtonBuilder().setCustomId("staff:cancel:"+session).setLabel(review?"Revoke Application":"Cancel Application").setStyle(ButtonStyle.Danger));
@@ -72,10 +74,10 @@ export async function refreshOpenApplications(guild:Guild) {
       await db`UPDATE staff_sessions SET dm_message=${m.id} WHERE id=${s.id}`;
       const content=applicationIntro(Number(s.position),new Date(s.expires));
       if(m.components.some(row=>"components" in row&&row.components.some(component=>"customId" in component&&component.customId==="staff:cancel:"+s.id))){
-        if(!s.draft && m.content!==content)await m.edit({content,components:[cancelMenu(s.id)]});
+        if(!s.draft && m.content!==content)await m.edit({content,embeds:[questionEmbed(s.position,0)],components:[cancelMenu(s.id)]});
         continue;
       }
-      await m.edit({content,components:[cancelMenu(s.id)]});
+      await m.edit({content,embeds:[questionEmbed(s.position,0)],components:[cancelMenu(s.id)]});
     }catch(e){console.error("Open application DM refresh failed",s.id,e);}
   }
 }
@@ -106,7 +108,7 @@ export async function handleApplicationMessage(m:Message) {
  if(!updated)return;
  const original=await m.channel.messages.fetch(s.dm_message);
  if(draft.answers.length<questions.length){
-   await m.reply({content:questionPrompt(s.position,draft.answers.length+1),allowedMentions:{parse:[],repliedUser:false}});
+   await m.reply({embeds:[questionEmbed(s.position,draft.answers.length+1)],allowedMentions:{parse:[],repliedUser:false}});
    return;
  }
  await original.edit({content:"Please confirm your application below.",embeds:[new EmbedBuilder().setTitle(roles[s.position].name+" | Application Review").setColor(0x7564a5).setDescription("Review your answers before submitting. Nothing is sent to staff until you confirm.").addFields({name:"1. Time zone",value:draft.zone},...questions.map((q,k)=>({name:(k+2)+". "+q,value:draft.answers[k]}))).setFooter({text:"Submit to confirm • Edit to revise • Revoke to withdraw"})],components:[reviewMenu(s.id),cancelMenu(s.id,true)],allowedMentions:{parse:[]}});
@@ -193,7 +195,7 @@ export async function handleStaff(i:Interaction) {
       await db`DELETE FROM staff_sessions WHERE expires<=NOW() OR applicant=${i.user.id}`;
       const [created]=await db`INSERT INTO staff_sessions (id,applicant,position,expires) VALUES (${session},${i.user.id},${n},NOW()+INTERVAL '1 hour') RETURNING expires`;
       const applicant=await guild.members.fetch({user:i.user.id,force:true});
-      try { const dmMessage=await applicant.send({content:applicationIntro(n,new Date(created.expires)),components:[cancelMenu(session)]}); await db`UPDATE staff_sessions SET dm_message=${dmMessage.id} WHERE id=${session}`; } catch(e) {
+      try { const dmMessage=await applicant.send({content:applicationIntro(n,new Date(created.expires)),embeds:[questionEmbed(n,0)],components:[cancelMenu(session)]}); await db`UPDATE staff_sessions SET dm_message=${dmMessage.id} WHERE id=${session}`; } catch(e) {
         await db`DELETE FROM staff_sessions WHERE id=${session}`;
         await db`DELETE FROM staff_restart_limits WHERE applicant=${i.user.id}`;
         console.error("Application DM delivery failed",e);
@@ -220,7 +222,7 @@ export async function handleStaff(i:Interaction) {
       const session=i.customId.split(":")[2];
       const [s]=await db`UPDATE staff_sessions SET draft=NULL WHERE id=${session} AND applicant=${i.user.id} AND expires>NOW() RETURNING *`;
       if(!s)throw new StaffError("This application session is no longer active.");
-      await i.update({content:applicationIntro(s.position,new Date(s.expires)),embeds:[],components:[cancelMenu(session)]});return;
+      await i.update({content:applicationIntro(s.position,new Date(s.expires)),embeds:[questionEmbed(s.position,0)],components:[cancelMenu(session)]});return;
     }
     if(i.isButton()&&i.customId.startsWith("staff:submit:")) {
       await i.deferUpdate();
