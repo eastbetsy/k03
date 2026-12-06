@@ -46,6 +46,32 @@ async function houseOpenings(guild:string,house:string,position:number) {
   return Math.max(0,(position===2?1:3)-Number(r.n));
 }
 await db`CREATE TABLE IF NOT EXISTS staff_sessions (id TEXT PRIMARY KEY, applicant TEXT NOT NULL, position INTEGER NOT NULL, expires TIMESTAMPTZ NOT NULL)`;
+await db`ALTER TABLE staff_sessions ADD COLUMN IF NOT EXISTS dm_message TEXT`;
+export async function refreshOpenApplications(guild:Guild) {
+  const sessions=await db`SELECT * FROM staff_sessions WHERE expires>NOW()`;
+  for(const s of sessions) {
+    try {
+      const user=await guild.client.users.fetch(s.applicant);
+      const dm=await user.createDM();
+      const matches=(m:import("discord.js").Message)=>m.author.id===guild.client.user.id&&m.components.some(row=>"components" in row&&row.components.some(component=>"customId" in component&&typeof component.customId==="string"&&component.customId.split(":")[2]===s.id&&component.customId.startsWith("staff:")));
+      let m=s.dm_message?await dm.messages.fetch(s.dm_message).catch(()=>null):null;
+      if(!m) {
+        let before:string|undefined;
+        const cutoff=new Date(s.expires).getTime()-3600000;
+        while(true) {
+          const batch=await dm.messages.fetch({limit:100,...(before?{before}:{})});
+          m=batch.find(matches)??null;
+          if(m||batch.size<100||!batch.last()||batch.last()!.createdTimestamp<cutoff-60000)break;
+          before=batch.last()!.id;
+        }
+      }
+      if(!m||!matches(m)){console.warn("Open application DM not found",s.id);continue;}
+      await db`UPDATE staff_sessions SET dm_message=${m.id} WHERE id=${s.id}`;
+      if(m.components.some(row=>"components" in row&&row.components.some(component=>"customId" in component&&component.customId==="staff:region:"+s.id)))continue;
+      await m.edit({content:"**"+roles[Number(s.position)].name+" Application**\nSelect your geographical region and time zone. This application expires <t:"+Math.floor(new Date(s.expires).getTime()/1000)+":R>.",components:[regionMenu(s.id)]});
+    }catch(e){console.error("Open application DM refresh failed",s.id,e);}
+  }
+}
 class StaffError extends Error {}
 const locks = new Set<string>();
 export const staffCommand = new SlashCommandBuilder().setName("staffapp").setDescription("Publish or update staff recruitment").setDefaultMemberPermissions(P.Administrator);
@@ -105,9 +131,9 @@ export async function handleStaff(i:Interaction) {
       await i.deferReply({flags:MessageFlags.Ephemeral});
       const session=crypto.randomUUID();
       await db`DELETE FROM staff_sessions WHERE expires<=NOW()`;
-      await db`INSERT INTO staff_sessions VALUES (${session},${i.user.id},${n},NOW()+INTERVAL '1 hour')`;
+      await db`INSERT INTO staff_sessions (id,applicant,position,expires) VALUES (${session},${i.user.id},${n},NOW()+INTERVAL '1 hour')`;
       const applicant=await guild.members.fetch({user:i.user.id,force:true});
-      try { await applicant.send({content:"**"+roles[n].name+" Application**\nSelect your geographical region and time zone. This application expires in one hour.",components:[regionMenu(session)]}); } catch(e) {
+      try { const dmMessage=await applicant.send({content:"**"+roles[n].name+" Application**\nSelect your geographical region and time zone. This application expires in one hour.",components:[regionMenu(session)]}); await db`UPDATE staff_sessions SET dm_message=${dmMessage.id} WHERE id=${session}`; } catch(e) {
         await db`DELETE FROM staff_sessions WHERE id=${session}`;
         console.error("Application DM delivery failed",e);
         const code=Number((e as {code?:number})?.code);
