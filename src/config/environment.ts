@@ -5,5 +5,4 @@ function required(name: string): string {
 }
 export const environment = {
   token: required("DISCORD_TOKEN"),
-  guildId: required("DISCORD_GUILD_ID"),
 };
