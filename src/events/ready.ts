@@ -41,13 +41,18 @@ async function createStaffRoles(guild: Guild) {
   try {
     await migrationDb`CREATE TABLE IF NOT EXISTS server_setup_migrations (id TEXT PRIMARY KEY)`;
     await migrationDb.begin(async tx => {
-      const [run] = await tx`INSERT INTO server_setup_migrations (id) VALUES ('staff-role-order-20261206') ON CONFLICT DO NOTHING RETURNING id`;
+      const [run] = await tx`INSERT INTO server_setup_migrations (id) VALUES ('staff-role-order-verified-20261206') ON CONFLICT DO NOTHING RETURNING id`;
       if (!run) return;
       const bot = await guild.members.fetchMe();
-      const ids = new Set(ordered.map(role=>role.id));
-      const below = [...(await guild.roles.fetch()).values()].filter(role=>role.id!==guild.id && role.comparePositionTo(bot.roles.highest)<0).sort((a,b)=>a.comparePositionTo(b));
-      const target = [...below.filter(role=>!ids.has(role.id)), ...[...ordered].reverse()];
-      await guild.roles.setPositions(target.filter(role=>ids.has(role.id)).map(role=>({role:role.id,position:target.findIndex(r=>r.id===role.id)+1})));
+      const anchor = bot.roles.highest.position - 1;
+      for (const role of [...ordered].reverse()) {
+        const fresh = await guild.roles.fetch(role.id, {force:true});
+        if (!fresh) throw new Error("Missing staff role: " + role.name);
+        await fresh.setPosition(anchor, {reason:"One-time staff hierarchy correction"});
+      }
+      const verified = await guild.roles.fetch();
+      const actual = [...verified.values()].filter(role=>role.id!==guild.id && role.comparePositionTo(bot.roles.highest)<0).sort((a,b)=>b.comparePositionTo(a)).slice(0,ordered.length);
+      if (actual.some((role,i)=>role.id!==ordered[i].id) || actual.length!==ordered.length) throw new Error("Discord staff hierarchy verification failed");
     });
   } finally { await migrationDb.close(); }
   for (const role of ordered) if (!role.hoist) await role.setHoist(true,"Display staff roles separately");
