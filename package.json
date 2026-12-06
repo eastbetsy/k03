@@ -1,0 +1,11 @@
+{
+  "name": "k03",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "bun run src/index.ts"
+  },
+  "dependencies": {
+    "discord.js": "^14.22.1"
+  }
+}
