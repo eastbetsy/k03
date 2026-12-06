@@ -10,11 +10,9 @@ const houses = [
 ] as const;
 const db = new Database(Bun.env.SORTING_DB_PATH || "sorting.sqlite", { create: true });
 db.run("CREATE TABLE IF NOT EXISTS sorting (guild TEXT PRIMARY KEY, channel TEXT NOT NULL, message TEXT NOT NULL, roles TEXT NOT NULL)");
-db.run("CREATE TABLE IF NOT EXISTS membership (guild TEXT NOT NULL, user TEXT NOT NULL, house TEXT NOT NULL, PRIMARY KEY(guild,user))");
+db.run("DROP TABLE IF EXISTS membership");
 type Panel = { channel: string; message: string; roles: string };
 const panel = (guild: string) => db.query<Panel, [string]>("SELECT channel,message,roles FROM sorting WHERE guild=?").get(guild);
-const membership = (guild: string, user: string) => db.query<{house:string}, [string,string]>("SELECT house FROM membership WHERE guild=? AND user=?").get(guild,user);
-const save = (guild:string,user:string,house:string) => db.run("INSERT INTO membership VALUES (?,?,?) ON CONFLICT(guild,user) DO UPDATE SET house=excluded.house",[guild,user,house]);
 const locks = new Set<string>();
 const description = [
 "Welcome, trainee! Before beginning your journey, you must pledge your allegiance to one of our four houses.",
@@ -50,7 +48,6 @@ async function assign(member: GuildMember, name: string, roles: Record<string,st
   await member.roles.add(role);
   const others = Object.values(roles).filter(id=>id!==role.id && member.roles.cache.has(id));
   if (others.length) await member.roles.remove(others);
-  save(member.guild.id,member.id,name);
   member = await member.guild.members.fetch({user:member.id,force:true});
   const groups = new Map<string,string[]>();
   for (const c of channels.values()) {
@@ -109,7 +106,6 @@ export async function onHouseReaction(reaction:MessageReaction|PartialMessageRea
     const roles:Record<string,string>=JSON.parse(p.roles);
     const held=houses.filter(h=>member.roles.cache.has(roles[h.name]));
     if(held.length) {
-      if(held.length===1) save(guild.id,user.id,held[0].name);
       const current=held[0]?.name;
       if(current!==h.name || held.length>1) await member.send({content:"Your house selection is locked. Open a support ticket to request a transfer."}).catch(e=>console.warn("Could not DM house selection notice",e));
       return;
@@ -133,14 +129,4 @@ export async function onHouseReaction(reaction:MessageReaction|PartialMessageRea
     const channel=message.channel;
     if(channel.isSendable()) await channel.send({content:"<@"+user.id+">, I could not complete the sorting request. Please contact staff.",allowedMentions:{users:[user.id]}}).catch(console.error);
   } finally { locks.delete(key); }
-}
-export async function restoreHouse(member:GuildMember) {
-  if(member.guild.id!==environment.guildId || member.user.bot) return;
-  const p=panel(member.guild.id), m=membership(member.guild.id,member.id);
-  if(p && m) {
-    const roles:Record<string,string>=JSON.parse(p.roles);
-    const held=houses.filter(h=>member.roles.cache.has(roles[h.name]));
-    if(held.length===1) save(member.guild.id,member.id,held[0].name);
-    else if(!held.length) db.run("DELETE FROM membership WHERE guild=? AND user=?",[member.guild.id,member.id]);
-  }
 }
