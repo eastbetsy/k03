@@ -129,6 +129,15 @@ export async function handleApplicationMessage(m:Message) {
 class StaffError extends Error {}
 const locks = new Set<string>();
 await db`CREATE TABLE IF NOT EXISTS staff_restart_limits (applicant TEXT PRIMARY KEY, next_start TIMESTAMPTZ NOT NULL)`;
+await db`CREATE TABLE IF NOT EXISTS staff_migrations (id TEXT PRIMARY KEY)`;
+await db.begin(async tx=>{
+ const [run]=await tx`INSERT INTO staff_migrations (id) VALUES ('reset-all-applications-20261206') ON CONFLICT DO NOTHING RETURNING id`;
+ if(!run)return;
+ await tx`DELETE FROM staff_applications`;
+ await tx`DELETE FROM staff_sessions`;
+ await tx`DELETE FROM staff_restart_limits`;
+});
+
 export const staffCommand = new SlashCommandBuilder().setName("staffapp").setDescription("Publish, update or reset staff recruitment").setDefaultMemberPermissions(P.Administrator).addStringOption(o=>o.setName("action").setDescription("Recruitment action").addChoices({name:"Publish or update",value:"publish"},{name:"Reset all applications",value:"reset"}));
 async function openings(guild:string, position:number) {
   const result = await db`SELECT COUNT(*)::int AS n FROM staff_applications WHERE guild=${guild} AND position=${position} AND status IN ('accepted','accepting')`;
