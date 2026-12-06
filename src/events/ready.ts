@@ -36,10 +36,6 @@ async function createStaffRoles(guild: Guild) {
   const staff = definitions.map(d => current.find(role => role.name.toLowerCase() === d.name.toLowerCase()));
   if (staff.some(role => !role || !role.editable)) throw new Error("Staff roles missing or above bot hierarchy");
   const ordered = staff.map(role => role!);
-  const positions = ordered.map(role => role.position).sort((a,b)=>b-a);
-  if (ordered.some((role,i)=>role.position!==positions[i])) {
-    await guild.roles.setPositions(ordered.map((role,i)=>({role:role.id,position:positions[i]})));
-  }
   for (const role of ordered) if (!role.hoist) await role.setHoist(true,"Display staff roles separately");
 
   const council = current.find(role=>role.name.toLowerCase()==="house council") ??
