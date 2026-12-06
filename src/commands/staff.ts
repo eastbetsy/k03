@@ -80,7 +80,7 @@ function reviewMenu(id:string) {
 }
 export async function handleApplicationMessage(m:Message) {
  if(m.author.bot||m.inGuild())return;
- if(rateLimited(m.author.id,"dm",3000))return;
+
  const sessions=await db`SELECT * FROM staff_sessions WHERE applicant=${m.author.id} AND expires>NOW() ORDER BY expires DESC`;
  if(!sessions.length)return;
  const s=sessions[0];
@@ -101,15 +101,7 @@ export async function handleApplicationMessage(m:Message) {
 }
 class StaffError extends Error {}
 const locks = new Set<string>();
-const cooldowns=new Map<string,number>();
-function rateLimited(user:string,action:string,ms:number) {
-  const now=Date.now();
-  const key=user+":"+action;
-  if((cooldowns.get(key)??0)>now)return true;
-  cooldowns.set(key,now+ms);
-  return false;
-}
-setInterval(()=>{const now=Date.now();for(const [key,until] of cooldowns)if(until<=now)cooldowns.delete(key);},60000).unref();
+await db`CREATE TABLE IF NOT EXISTS staff_restart_limits (applicant TEXT PRIMARY KEY, next_start TIMESTAMPTZ NOT NULL)`;
 export const staffCommand = new SlashCommandBuilder().setName("staffapp").setDescription("Publish or update staff recruitment").setDefaultMemberPermissions(P.Administrator);
 async function openings(guild:string, position:number) {
   const result = await db`SELECT COUNT(*)::int AS n FROM staff_applications WHERE guild=${guild} AND position=${position} AND status IN ('accepted','accepting')`;
@@ -151,9 +143,6 @@ export async function handleStaff(i:Interaction) {
   if(i.inGuild()&&i.guildId!==environment.guildId)return;
   const guild=i.guild??await i.client.guilds.fetch(environment.guildId);
   try {
-    if((i.isButton()||i.isStringSelectMenu())&&i.customId.startsWith("staff:")&&rateLimited(i.user.id,i.customId==="staff:apply"?"start":"control",i.customId==="staff:apply"?15000:2000)){
-      await i.reply({content:"Please wait before trying again.",...(i.inGuild()?{flags:MessageFlags.Ephemeral}:{})});return;
-    }
     if(i.isChatInputCommand()&&i.commandName==="staffapp") {
       await i.deferReply({flags:MessageFlags.Ephemeral});
       if(!i.inGuild()||!i.memberPermissions?.has(P.Administrator))throw new StaffError("Administrator required.");
@@ -168,12 +157,17 @@ export async function handleStaff(i:Interaction) {
       const n=Number(i.values[0]);
       if(!p||p.message!==i.message.id||!roles[n]||!await openings(guild.id,n))throw new StaffError("This position is unavailable.");
       await i.deferReply({flags:MessageFlags.Ephemeral});
+      const [active]=await db`SELECT id FROM staff_sessions WHERE applicant=${i.user.id} AND expires>NOW()`;
+      if(active)throw new StaffError("You already have an open application. Continue it in your DMs or cancel it first.");
+      const [allowed]=await db`INSERT INTO staff_restart_limits (applicant,next_start) VALUES (${i.user.id},NOW()+INTERVAL '5 minutes') ON CONFLICT (applicant) DO UPDATE SET next_start=EXCLUDED.next_start WHERE staff_restart_limits.next_start<=NOW() RETURNING applicant`;
+      if(!allowed)throw new StaffError("You can open one application every 5 minutes. Please try again after the cooldown.");
       const session=crypto.randomUUID();
       await db`DELETE FROM staff_sessions WHERE expires<=NOW() OR applicant=${i.user.id}`;
       const [created]=await db`INSERT INTO staff_sessions (id,applicant,position,expires) VALUES (${session},${i.user.id},${n},NOW()+INTERVAL '1 hour') RETURNING expires`;
       const applicant=await guild.members.fetch({user:i.user.id,force:true});
       try { const dmMessage=await applicant.send({content:applicationIntro(n,new Date(created.expires)),components:[cancelMenu(session)]}); await db`UPDATE staff_sessions SET dm_message=${dmMessage.id} WHERE id=${session}`; } catch(e) {
         await db`DELETE FROM staff_sessions WHERE id=${session}`;
+        await db`DELETE FROM staff_restart_limits WHERE applicant=${i.user.id}`;
         console.error("Application DM delivery failed",e);
         const code=Number((e as {code?:number})?.code);
         if(code===50007||code===50278)throw new StaffError("I couldn’t send your application by DM. Enable Direct Messages in this server’s privacy settings, make sure the bot is not blocked, and try again.");
