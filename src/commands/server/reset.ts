@@ -33,7 +33,7 @@ export async function reset(i: ChatInputCommandInteraction) {
     if (i.user.id !== g.ownerId) throw new Error("Ownership changed.");
     const freshRoles = await g.roles.fetch();
     const freshChannels = await g.channels.fetch();
-    if (freshRoles.filter(r=>r.id!==g.id&&!r.managed).some(r=>!targets.has(r.id)||!r.editable) || freshChannels.some(c=>!channels.has(c.id))) throw new Error("Server changed; run reset again.");
+    if (freshRoles.filter(r=>r.id!==g.id&&!r.managed).some(r=>!targets.has(r.id)||!r.editable) || freshChannels.some(c=>c !== null && !channels.has(c.id))) throw new Error("Server changed; run reset again.");
     if (g.features.includes(GuildFeature.Community)) {
       const onboarding = await g.fetchOnboarding();
       if (onboarding.enabled) await g.editOnboarding({enabled:false});
