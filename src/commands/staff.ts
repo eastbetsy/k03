@@ -80,6 +80,7 @@ function reviewMenu(id:string) {
 }
 export async function handleApplicationMessage(m:Message) {
  if(m.author.bot||m.inGuild())return;
+ if(rateLimited(m.author.id,"dm",3000))return;
  const sessions=await db`SELECT * FROM staff_sessions WHERE applicant=${m.author.id} AND expires>NOW() ORDER BY expires DESC`;
  if(!sessions.length)return;
  const s=sessions[0];
@@ -100,6 +101,15 @@ export async function handleApplicationMessage(m:Message) {
 }
 class StaffError extends Error {}
 const locks = new Set<string>();
+const cooldowns=new Map<string,number>();
+function rateLimited(user:string,action:string,ms:number) {
+  const now=Date.now();
+  const key=user+":"+action;
+  if((cooldowns.get(key)??0)>now)return true;
+  cooldowns.set(key,now+ms);
+  return false;
+}
+setInterval(()=>{const now=Date.now();for(const [key,until] of cooldowns)if(until<=now)cooldowns.delete(key);},60000).unref();
 export const staffCommand = new SlashCommandBuilder().setName("staffapp").setDescription("Publish or update staff recruitment").setDefaultMemberPermissions(P.Administrator);
 async function openings(guild:string, position:number) {
   const result = await db`SELECT COUNT(*)::int AS n FROM staff_applications WHERE guild=${guild} AND position=${position} AND status IN ('accepted','accepting')`;
@@ -107,7 +117,7 @@ async function openings(guild:string, position:number) {
 }
 async function payload(guild:string) {
   const counts = await Promise.all(roles.map((_,n)=>openings(guild,n)));
-  const embed = new EmbedBuilder().setTitle("✦ The K:03 Society | Staff Recruitment").setDescription("**Staff applications are now open!**\n\nExplore the available positions below and select a role to begin your application. All submissions are reviewed privately by senior staff.\n\nApproved applicants begin as **Apprentices**.").setColor(0x7564a5);
+  const embed = new EmbedBuilder().setTitle("✦ The K:03 Society | Staff Recruitment").setDescription("**Staff applications are now open!**\n\nExplore the available positions below and select a role to begin your application. All submissions are reviewed privately by senior staff.\n\nApproved applicants begin as **Apprentices**.\n\nYou have **60 minutes** to complete and submit your application after selecting a position.").setColor(0x7564a5);
   const houseCounts=await Promise.all(houseNames.map(h=>houseOpenings(guild,h,4)));
   const headCounts=await Promise.all(houseNames.map(h=>houseOpenings(guild,h,2)));
   roles.forEach((r,n)=>n!==5&&embed.addFields({name:roleEmojis[n]+" "+r.name+" — "+counts[n]+" opening"+(counts[n]===1?"":"s"),value:r.description+((n===4||n===2)?"\n"+houseNames.map((h,k)=>["🩷","🖤","💚","💜"][k]+" **"+h+"**: "+(n===2?headCounts[k]:houseCounts[k])).join("  •  "):"")}));
@@ -141,6 +151,9 @@ export async function handleStaff(i:Interaction) {
   if(i.inGuild()&&i.guildId!==environment.guildId)return;
   const guild=i.guild??await i.client.guilds.fetch(environment.guildId);
   try {
+    if((i.isButton()||i.isStringSelectMenu())&&i.customId.startsWith("staff:")&&rateLimited(i.user.id,i.customId==="staff:apply"?"start":"control",i.customId==="staff:apply"?15000:2000)){
+      await i.reply({content:"Please wait before trying again.",...(i.inGuild()?{flags:MessageFlags.Ephemeral}:{})});return;
+    }
     if(i.isChatInputCommand()&&i.commandName==="staffapp") {
       await i.deferReply({flags:MessageFlags.Ephemeral});
       if(!i.inGuild()||!i.memberPermissions?.has(P.Administrator))throw new StaffError("Administrator required.");
