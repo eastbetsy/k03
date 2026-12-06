@@ -89,7 +89,14 @@ export async function handleApplicationMessage(m:Message) {
  if(!s)return;
  const draft=s.draft?JSON.parse(s.draft):{zone:"",answers:[]};
  const questions=roles[s.position].questions;
- if(draft.answers.length<questions.length){
+ if(Number.isInteger(draft.editQuestion)){
+ const step=draft.editQuestion, answer=m.content.trim();
+ if(step===0?!validZone(answer):(!answer||answer.length>900)){await m.reply(step===0?"Enter your time zone, such as EST, GMT or KST.":"Your answer must contain 1–900 characters.");return;}
+ if(step===0)draft.zone=answer;else draft.answers[step-1]=answer;
+ delete draft.editQuestion;
+ const [updated]=await db`UPDATE staff_sessions SET draft=${JSON.stringify(draft)} WHERE id=${s.id} AND expires>NOW() RETURNING id`;
+ if(!updated)return;
+ }else if(draft.answers.length<questions.length){
  const answer=m.content.trim();
  if(!draft.zone){
    if(!validZone(answer)){await m.reply("Enter your time zone, such as EST, GMT or KST.");return;}
@@ -223,18 +230,35 @@ export async function handleStaff(i:Interaction) {
     }
     if(i.isButton()&&i.customId.startsWith("staff:edit:")) {
       const session=i.customId.split(":")[2];
-      const [s]=await db`UPDATE staff_sessions SET draft=NULL WHERE id=${session} AND applicant=${i.user.id} AND dm_message=${i.message.id} AND expires>NOW() RETURNING *`;
+      const [s]=await db`SELECT * FROM staff_sessions WHERE id=${session} AND applicant=${i.user.id} AND dm_message=${i.message.id} AND expires>NOW()`;
       if(!s)throw new StaffError("This application session is no longer active.");
-      await i.reply({content:applicationIntro(s.position,new Date(s.expires)),embeds:[questionEmbed(s.position,0)],components:[cancelMenu(session)]});
+      const questions=["Time zone",...roles[s.position].questions];
+      await i.reply({content:"Which question would you like to edit?",components:[new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(new StringSelectMenuBuilder().setCustomId("staff:editquestion:"+session+":"+i.message.id).setPlaceholder("Select a question").addOptions(questions.map((q,k)=>({label:"Question "+(k+1),description:q.slice(0,100),value:String(k)}))))]});
+      return;
+    }
+    if(i.isStringSelectMenu()&&i.customId.startsWith("staff:editquestion:")) {
+      const [, ,session,reviewId]=i.customId.split(":");
+      const key=guild.id+":"+i.user.id;
+      if(locks.has(key))throw new StaffError("Application action in progress.");
+      locks.add(key);
+      try{
+      const [s]=await db`SELECT * FROM staff_sessions WHERE id=${session} AND applicant=${i.user.id} AND dm_message=${reviewId} AND expires>NOW()`;
+      if(!s)throw new StaffError("This question selection is no longer active.");
+      const step=Number(i.values[0]),draft=JSON.parse(s.draft);
+      if(!Number.isInteger(step)||step<0||step>roles[s.position].questions.length||draft.answers.length!==roles[s.position].questions.length)throw new StaffError("Invalid question selection.");
+      draft.editQuestion=step;
+      await i.reply({content:"Type your replacement answer below.",embeds:[questionEmbed(s.position,step)],components:[cancelMenu(session)]});
       const next=await i.fetchReply();
-      await db`UPDATE staff_sessions SET dm_message=${next.id} WHERE id=${session}`;return;
+      await db`UPDATE staff_sessions SET draft=${JSON.stringify(draft)},dm_message=${next.id} WHERE id=${session}`;
+      }finally{locks.delete(key);}
+      return;
     }
     if(i.isButton()&&i.customId.startsWith("staff:submit:")) {
       await i.deferReply();
       const session=i.customId.split(":")[2];
       const [s]=await db`SELECT * FROM staff_sessions WHERE id=${session} AND applicant=${i.user.id} AND dm_message=${i.message.id} AND expires>NOW()`;
       if(!s)throw new StaffError("Application expired. Start again from the recruitment panel.");
-      if(!s.draft||JSON.parse(s.draft).answers.length!==roles[s.position].questions.length)throw new StaffError("Answer all questions before submitting.");
+      if(!s.draft||Number.isInteger(JSON.parse(s.draft).editQuestion)||JSON.parse(s.draft).answers.length!==roles[s.position].questions.length)throw new StaffError("Answer all questions before submitting.");
       const {zone,answers:submittedAnswers}=JSON.parse(s.draft);
       const n=Number(s.position);
       if(!validZone(zone))throw new StaffError("Enter your time zone, such as EST, GMT, KST or UTC+8.");
