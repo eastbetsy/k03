@@ -1,5 +1,5 @@
 import { SQL } from "bun";
-import { ChannelType, EmbedBuilder, PermissionFlagsBits, SlashCommandBuilder, type ChatInputCommandInteraction, type GuildMember, ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags, type ButtonInteraction, type Guild, type Message } from "discord.js";
+import { ChannelType, EmbedBuilder, PermissionFlagsBits, SlashCommandBuilder, type ChatInputCommandInteraction, type GuildMember, ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags, type ButtonInteraction, type Guild, type GuildChannel, type Message } from "discord.js";
 import { environment } from "../config/environment";
 
 const houses = [
@@ -72,18 +72,40 @@ export const sortingCommand = new SlashCommandBuilder().setName("sorting").setDe
 .addStringOption(o=>o.setName("house").setDescription("Approved house").setRequired(true).addChoices(...houses.map(h=>({name:h.name,value:h.name}))))
 .addStringOption(o=>o.setName("ticket").setDescription("Support ticket reference").setRequired(true)));
 
+function canView(channel: GuildChannel, roleIds:string[], member:GuildMember) {
+  const flag=PermissionFlagsBits.ViewChannel;
+  const guild=member.guild;
+  const ids=new Set([...roleIds,guild.id]);
+  let base=0n;
+  for(const id of ids) base |= guild.roles.cache.get(id)?.permissions.bitfield ?? 0n;
+  if(member.id===guild.ownerId || (base & PermissionFlagsBits.Administrator)!==0n) return true;
+  const overwrites=channel.permissionOverwrites.cache;
+  const everyone=overwrites.get(guild.id);
+  if(everyone) base=(base & ~everyone.deny.bitfield) | everyone.allow.bitfield;
+  let deny=0n,allow=0n;
+  for(const id of ids) { if(id===guild.id) continue; const o=overwrites.get(id); if(o) {deny |= o.deny.bitfield; allow |= o.allow.bitfield;} }
+  base=(base & ~deny) | allow;
+  const personal=overwrites.get(member.id);
+  if(personal) base=(base & ~personal.deny.bitfield) | personal.allow.bitfield;
+  return (base & flag)!==0n;
+}
 async function assign(member: GuildMember, name: string, roles: Record<string,string>) {
   const role = await member.guild.roles.fetch(roles[name]);
   if (!role?.editable || role.managed) throw new Error("House role is missing or not manageable.");
+  await member.guild.roles.fetch();
   const channels = await member.guild.channels.fetch();
-  const before = new Set(channels.filter(c=>!!c?.permissionsFor(member)?.has(PermissionFlagsBits.ViewChannel)).keys());
-  await member.roles.add(role);
+  const beforeRoleIds = member.roles.cache.map(r=>r.id);
+  const before = new Set(channels.filter(c=>!!c && canView(c,beforeRoleIds,member)).keys());
+  member = await member.roles.add(role);
   const others = Object.values(roles).filter(id=>id!==role.id && member.roles.cache.has(id));
-  if (others.length) await member.roles.remove(others);
-  member = await member.guild.members.fetch({user:member.id,force:true});
+  if (others.length) member = await member.roles.remove(others);
+  // Use the acknowledged role assignment rather than a potentially stale member fetch.
+  const afterRoleIds = [...new Set([...beforeRoleIds.filter(id=>!Object.values(roles).includes(id)),role.id])];
   const groups = new Map<string,string[]>();
   for (const c of channels.values()) {
-    if (!c || c.type===ChannelType.GuildCategory || before.has(c.id) || !c.permissionsFor(member)?.has(PermissionFlagsBits.ViewChannel)) continue;
+    if (!c || c.type===ChannelType.GuildCategory || before.has(c.id)) continue;
+    // Resolve effective permissions using a member snapshot with the confirmed role IDs.
+    if (!canView(c, afterRoleIds, member)) continue;
     const label = c.parent?.name || "Other channels";
     const list = groups.get(label) || []; list.push("<#"+c.id+">"); groups.set(label,list);
   }
