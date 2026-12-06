@@ -38,13 +38,16 @@ function sortingPayload() {
 // On Railway deployment, refresh the existing /sorting message only when this module changes.
 // Other commands and ordinary restarts do not trigger a message edit if the saved hash matches.
 export async function refreshSortingOnDeployment(guild:Guild) {
-  if(!Bun.env.RAILWAY_DEPLOYMENT_ID || !panel(guild.id)) return;
+  if(!panel(guild.id)) { console.warn("Sorting refresh skipped: saved panel missing. Database:", db.filename); return; }
   const hash=new Bun.CryptoHasher("sha256");
-  hash.update(await Bun.file(import.meta.url.startsWith("file:") ? new URL(import.meta.url) : import.meta.path).text());
+  hash.update(await Bun.file(import.meta.path).text());
   const version=hash.digest("hex");
   const previous=db.query<{version:string},[string]>("SELECT version FROM sorting_versions WHERE guild=?").get(guild.id);
-  if(previous?.version===version) return;
-  await refreshSortingPanel(guild);
+  if(previous?.version===version) { console.log("Sorting source unchanged; no message edit."); return; }
+  console.log("Sorting source changed; updating existing ceremony.");
+  const updated=await refreshSortingPanel(guild);
+  if(!updated) throw new Error("Sorting panel update did not complete.");
+  console.log("Sorting ceremony updated:",updated.id);
   db.run("INSERT OR REPLACE INTO sorting_versions VALUES (?,?)",[guild.id,version]);
 }
 export async function refreshSortingPanel(guild:Guild):Promise<Message|null> {
