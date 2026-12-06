@@ -72,12 +72,6 @@ export async function refreshOpenApplications(guild:Guild) {
       }
       if(!m||!matches(m)){console.warn("Open application DM not found",s.id);continue;}
       await db`UPDATE staff_sessions SET dm_message=${m.id} WHERE id=${s.id}`;
-      const content=applicationIntro(Number(s.position),new Date(s.expires));
-      if(m.components.some(row=>"components" in row&&row.components.some(component=>"customId" in component&&component.customId==="staff:cancel:"+s.id))){
-        if(!s.draft && m.content!==content)await m.edit({content,embeds:[questionEmbed(s.position,0)],components:[cancelMenu(s.id)]});
-        continue;
-      }
-      await m.edit({content,embeds:[questionEmbed(s.position,0)],components:[cancelMenu(s.id)]});
     }catch(e){console.error("Open application DM refresh failed",s.id,e);}
   }
 }
@@ -121,7 +115,7 @@ export async function handleApplicationMessage(m:Message) {
  }
  const review=await m.reply({embeds:[new EmbedBuilder().setTitle(roles[s.position].name+" | Application Review").setColor(0x7564a5).setDescription("Review your answers before submitting. Nothing is sent to staff until you confirm.").addFields({name:"1. Time zone",value:completed.zone},...questions.map((q,k)=>({name:(k+2)+". "+q,value:completed.answers[k]}))).setFooter({text:"Submit to confirm • Edit to revise • Revoke to withdraw"})],components:[reviewMenu(s.id),cancelMenu(s.id,true)],allowedMentions:{parse:[],repliedUser:false}});
  await db`UPDATE staff_sessions SET dm_message=${review.id} WHERE id=${s.id}`;
- if(previous)await previous.edit({components:[]}).catch(e=>console.error("Previous application controls cleanup failed",e));
+
  }finally{locks.delete(key);}
 }
 class StaffError extends Error {}
@@ -223,20 +217,22 @@ export async function handleStaff(i:Interaction) {
         const [s]=await db`DELETE FROM staff_sessions WHERE applicant=${i.user.id} AND EXISTS (SELECT 1 FROM staff_sessions AS current_session WHERE current_session.id=${session} AND current_session.applicant=${i.user.id}) RETURNING id`;
         if(!s)throw new StaffError("This application session is no longer active.");
         const [limit]=await db`SELECT next_start FROM staff_restart_limits WHERE applicant=${i.user.id} AND next_start>NOW()`;
-        await i.update({content:"Your application has been cancelled."+(limit?" You can reopen an application <t:"+Math.floor(new Date(limit.next_start).getTime()/1000)+":R>.":" You can start a new application from the recruitment panel."),components:[],embeds:[]});
+        await i.reply({content:"Your application has been cancelled."+(limit?" You can reopen an application <t:"+Math.floor(new Date(limit.next_start).getTime()/1000)+":R>.":" You can start a new application from the recruitment panel."),components:[],embeds:[]});
       }finally{locks.delete(key);}
       return;
     }
     if(i.isButton()&&i.customId.startsWith("staff:edit:")) {
       const session=i.customId.split(":")[2];
-      const [s]=await db`UPDATE staff_sessions SET draft=NULL WHERE id=${session} AND applicant=${i.user.id} AND expires>NOW() RETURNING *`;
+      const [s]=await db`UPDATE staff_sessions SET draft=NULL WHERE id=${session} AND applicant=${i.user.id} AND dm_message=${i.message.id} AND expires>NOW() RETURNING *`;
       if(!s)throw new StaffError("This application session is no longer active.");
-      await i.update({content:applicationIntro(s.position,new Date(s.expires)),embeds:[questionEmbed(s.position,0)],components:[cancelMenu(session)]});return;
+      await i.reply({content:applicationIntro(s.position,new Date(s.expires)),embeds:[questionEmbed(s.position,0)],components:[cancelMenu(session)]});
+      const next=await i.fetchReply();
+      await db`UPDATE staff_sessions SET dm_message=${next.id} WHERE id=${session}`;return;
     }
     if(i.isButton()&&i.customId.startsWith("staff:submit:")) {
-      await i.deferUpdate();
+      await i.deferReply();
       const session=i.customId.split(":")[2];
-      const [s]=await db`SELECT * FROM staff_sessions WHERE id=${session} AND applicant=${i.user.id} AND expires>NOW()`;
+      const [s]=await db`SELECT * FROM staff_sessions WHERE id=${session} AND applicant=${i.user.id} AND dm_message=${i.message.id} AND expires>NOW()`;
       if(!s)throw new StaffError("Application expired. Start again from the recruitment panel.");
       if(!s.draft||JSON.parse(s.draft).answers.length!==roles[s.position].questions.length)throw new StaffError("Answer all questions before submitting.");
       const {zone,answers:submittedAnswers}=JSON.parse(s.draft);
@@ -318,6 +314,6 @@ export async function handleStaff(i:Interaction) {
     console.error("Staff application error",e);
     const code=Number((e as {code?:number})?.code);
     const msg=e instanceof StaffError?e.message:code===10007?"The required server member could not be found.":code===50013||code===50001?"The bot lacks the permissions or access required for this action. Contact an administrator.":code===10003||code===10008?"The required channel or message no longer exists or is unavailable. Contact staff.":"The application action could not be completed or confirmed. Contact staff before retrying if you already submitted or reviewed an application.";
-    if(i.isRepliable()) {if(i.deferred||i.replied)await i.editReply(msg).catch(console.error);else await i.reply({content:msg,flags:MessageFlags.Ephemeral}).catch(console.error);}
+    if(i.isRepliable()) {if(i.deferred||i.replied)await i.editReply(msg).catch(console.error);else await i.reply({content:msg,...(i.inGuild()?{flags:MessageFlags.Ephemeral}:{})}).catch(console.error);}
   }
 }
