@@ -13,7 +13,20 @@ const roles = [
   {name:"Apprentice", slots:0, description:"Learn staff responsibilities under supervision.", questions:["Weekly availability","Why do you want to join staff?","Preferred department and relevant skills","How do you respond to feedback?"]}
 ];
 const roleEmojis = ["🛡️","⚖️","🏰","🎮","📰","📚"];
-const zones = ["-12","-11","-10","-09:30","-09","-08","-07","-06","-05","-04","-03:30","-03","-02","-01","+00","+01","+02","+03","+03:30","+04","+04:30","+05","+05:30","+05:45","+06","+06:30","+07","+08","+08:45","+09","+09:30","+10","+10:30","+11","+12","+12:45","+13","+14"];
+const zones = [...new Set([...Intl.supportedValuesOf("timeZone"),"Etc/UTC"])].sort();
+const regions = [...new Set(zones.map(z=>z.split("/")[0]))];
+function zoneName(z:string) {
+  try {return new Intl.DateTimeFormat("en",{timeZone:z,timeZoneName:"longGeneric"}).formatToParts(new Date()).find(p=>p.type==="timeZoneName")?.value??z;}catch{return z;}
+}
+function zoneMenu(session:string,region:string,page:number) {
+  const list=zones.filter(z=>z.split("/")[0]===region);
+  const rows:any[]=[new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(new StringSelectMenuBuilder().setCustomId("staff:zone:"+session).setPlaceholder("Select your time zone").addOptions(list.slice(page*25,page*25+25).map(z=>({label:z,description:zoneName(z).slice(0,100),value:z}))))];
+  rows.push(new ActionRowBuilder<ButtonBuilder>().addComponents(new ButtonBuilder().setCustomId("staff:page:"+session+":"+region+":"+Math.max(0,page-1)).setLabel("Previous").setStyle(ButtonStyle.Secondary).setDisabled(page===0),new ButtonBuilder().setCustomId("staff:page:"+session+":"+region+":"+(page+1)).setLabel("Next").setStyle(ButtonStyle.Secondary).setDisabled((page+1)*25>=list.length)));
+  return rows;
+}
+function regionMenu(session:string) {
+  return new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(new StringSelectMenuBuilder().setCustomId("staff:region:"+session).setPlaceholder("Select your geographical region").addOptions(regions.map(r=>({label:r,value:r}))));
+}
 const reviewers = ["Headmaster","Deputy Headmaster","High Council","Head Prefect"];
 await db`CREATE TABLE IF NOT EXISTS staff_panels (guild TEXT PRIMARY KEY, channel TEXT NOT NULL, message TEXT NOT NULL)`;
 await db`CREATE TABLE IF NOT EXISTS staff_applications (id TEXT PRIMARY KEY, guild TEXT NOT NULL, applicant TEXT NOT NULL, position INTEGER NOT NULL, zone TEXT NOT NULL, answers TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', ticket TEXT, review_message TEXT, created_at TIMESTAMPTZ DEFAULT NOW())`;
@@ -67,7 +80,7 @@ function controls(id:string, status:string, ticket?:string) {
 function applicationEmbed(a:any) {
   const r=roles[a.position];
   const answers=JSON.parse(a.answers) as string[];
-  return new EmbedBuilder().setTitle(roleEmojis[a.position]+" "+r.name+" Application").setDescription("Applicant: <@"+a.applicant+"> ("+a.applicant+")\nApplication ID: "+a.id+"\nTime zone: UTC"+a.zone+(a.house?"\nHouse: "+a.house:"")+"\nStatus: "+a.status+(a.ticket?"\nTicket: <#"+a.ticket+">":"")).setTimestamp(new Date(a.created_at)).addFields(r.questions.map((q,n)=>({name:q,value:answers[n]})));
+  return new EmbedBuilder().setTitle(roleEmojis[a.position]+" "+r.name+" Application").setDescription("Applicant: <@"+a.applicant+"> ("+a.applicant+")\nApplication ID: "+a.id+"\nTime zone: "+(/^[+-]/.test(a.zone)?"UTC"+a.zone:a.zone+" — "+zoneName(a.zone))+(a.house?"\nHouse: "+a.house:"")+"\nStatus: "+a.status+(a.ticket?"\nTicket: <#"+a.ticket+">":"")).setTimestamp(new Date(a.created_at)).addFields(r.questions.map((q,n)=>({name:q,value:answers[n]})));
 }
 async function notify(i:Interaction, user:string, message:string) {
   try { await (await i.client.users.fetch(user)).send(message); return true; } catch { return false; }
@@ -94,7 +107,7 @@ export async function handleStaff(i:Interaction) {
       await db`DELETE FROM staff_sessions WHERE expires<=NOW()`;
       await db`INSERT INTO staff_sessions VALUES (${session},${i.user.id},${n},NOW()+INTERVAL '1 hour')`;
       const applicant=await guild.members.fetch({user:i.user.id,force:true});
-      try { await applicant.send({content:"**"+roles[n].name+" Application**\nSelect your current UTC offset. This application expires in one hour.",components:[zones.slice(0,19),zones.slice(19)].map((group,k)=>new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(new StringSelectMenuBuilder().setCustomId("staff:zone:"+session+":"+k).setPlaceholder(k?"UTC+04 to UTC+14":"UTC−12 to UTC+03:30").addOptions(group.map(z=>({label:"UTC"+z,value:z})))))}); } catch(e) {
+      try { await applicant.send({content:"**"+roles[n].name+" Application**\nSelect your geographical region and time zone. This application expires in one hour.",components:[regionMenu(session)]}); } catch(e) {
         await db`DELETE FROM staff_sessions WHERE id=${session}`;
         console.error("Application DM delivery failed",e);
         const code=Number((e as {code?:number})?.code);
@@ -103,19 +116,28 @@ export async function handleStaff(i:Interaction) {
       }
       await i.editReply("Your application has been sent to your DMs.");return;
     }
+    if((i.isStringSelectMenu()&&i.customId.startsWith("staff:region:"))||(i.isButton()&&i.customId.startsWith("staff:page:"))) {
+      const [, ,session,r,p]=i.customId.split(":");
+      const [s]=await db`SELECT * FROM staff_sessions WHERE id=${session} AND applicant=${i.user.id} AND expires>NOW()`;
+      if(!s)throw new StaffError("This application session has expired or is no longer valid.");
+      const region=i.isStringSelectMenu()?i.values[0]:r;
+      const page=i.isStringSelectMenu()?0:Number(p);
+      if(!regions.includes(region)||!Number.isInteger(page)||page<0||page*25>=zones.filter(z=>z.split("/")[0]===region).length)throw new StaffError("Invalid time zone page.");
+      await i.update({components:[regionMenu(session),...zoneMenu(session,region,page)]});return;
+    }
     if(i.isStringSelectMenu()&&i.customId.startsWith("staff:zone:")) {
       const session=i.customId.split(":")[2], zone=i.values[0];
       const [s]=await db`SELECT * FROM staff_sessions WHERE id=${session} AND applicant=${i.user.id} AND expires>NOW()`;
       if(!s)throw new StaffError("This application session has expired, was already submitted, or is no longer valid. Start again from the recruitment panel.");
       const n=Number(s.position);
       if(!roles[n]||!zones.includes(zone))throw new StaffError("Invalid selection.");
-      const modal=new ModalBuilder().setCustomId("staff:form:"+session+":"+zone).setTitle(roles[n].name+" Application");
+      const modal=new ModalBuilder().setCustomId("staff:form:"+session+":"+zones.indexOf(zone)).setTitle(roles[n].name+" Application");
       roles[n].questions.forEach((q,k)=>modal.addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(new TextInputBuilder().setCustomId("q"+k).setLabel(q.slice(0,45)).setStyle(TextInputStyle.Paragraph).setRequired(true).setMaxLength(900))));
       await i.showModal(modal);return;
     }
     if(i.isModalSubmit()&&i.customId.startsWith("staff:form:")) {
       await i.deferReply({flags:MessageFlags.Ephemeral});
-      const parts=i.customId.split(":"),session=parts[2],zone=parts.slice(3).join(":");
+      const parts=i.customId.split(":"),session=parts[2],zone=zones[Number(parts[3])];
       const [s]=await db`SELECT * FROM staff_sessions WHERE id=${session} AND applicant=${i.user.id} AND expires>NOW()`;
       if(!s)throw new StaffError("Application expired. Start again from the recruitment panel.");
       const n=Number(s.position);
