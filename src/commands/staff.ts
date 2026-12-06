@@ -21,11 +21,11 @@ await db`ALTER TABLE staff_applications ADD COLUMN IF NOT EXISTS house TEXT`;
 const houseNames = ["SM","YG","JYP","HYBE"];
 async function applicantHouse(guild:Guild,user:string) {
   const [p]=await db`SELECT roles FROM sorting WHERE guild=${guild.id}`;
-  if(!p)throw new Error("House sorting must be configured first.");
+  if(!p)throw new StaffError("House sorting must be configured first.");
   const mapping=JSON.parse(p.roles);
   const member=await guild.members.fetch({user,force:true});
   const held=houseNames.filter(h=>member.roles.cache.has(mapping[h]));
-  if(held.length!==1)throw new Error("You must belong to exactly one house to apply for a house position.");
+  if(held.length!==1)throw new StaffError("You must belong to exactly one house to apply for a house position.");
   return held[0];
 }
 async function houseOpenings(guild:string,house:string,position:number) {
@@ -33,6 +33,7 @@ async function houseOpenings(guild:string,house:string,position:number) {
   return Math.max(0,(position===2?1:3)-Number(r.n));
 }
 await db`CREATE TABLE IF NOT EXISTS staff_sessions (id TEXT PRIMARY KEY, applicant TEXT NOT NULL, position INTEGER NOT NULL, expires TIMESTAMPTZ NOT NULL)`;
+class StaffError extends Error {}
 const locks = new Set<string>();
 export const staffCommand = new SlashCommandBuilder().setName("staffapp").setDescription("Publish or update staff recruitment").setDefaultMemberPermissions(P.Administrator);
 async function openings(guild:string, position:number) {
@@ -52,7 +53,7 @@ export async function refreshStaffPanel(guild:Guild) {
   const p=(await db`SELECT * FROM staff_panels WHERE guild=${guild.id}`)[0];
   if(!p)return;
   const c=await guild.channels.fetch(p.channel);
-  if(!c?.isTextBased())throw new Error("Recruitment channel missing");
+  if(!c?.isTextBased())throw new StaffError("Recruitment channel missing");
   const m=await c.messages.fetch(p.message);
   await m.edit(await payload(guild.id));
 }
@@ -77,8 +78,8 @@ export async function handleStaff(i:Interaction) {
   try {
     if(i.isChatInputCommand()&&i.commandName==="staffapp") {
       await i.deferReply({flags:MessageFlags.Ephemeral});
-      if(!i.inGuild()||!i.memberPermissions?.has(P.Administrator))throw new Error("Administrator required.");
-      if(!i.channel?.isSendable())throw new Error("Use a text channel.");
+      if(!i.inGuild()||!i.memberPermissions?.has(P.Administrator))throw new StaffError("Administrator required.");
+      if(!i.channel?.isSendable())throw new StaffError("Use a text channel.");
       const p=(await db`SELECT * FROM staff_panels WHERE guild=${guild.id}`)[0];
       if(p)await refreshStaffPanel(guild);
       else {const m=await i.channel.send(await payload(guild.id));await db`INSERT INTO staff_panels VALUES (${guild.id},${m.channelId},${m.id})`;}
@@ -87,20 +88,27 @@ export async function handleStaff(i:Interaction) {
     if(i.isStringSelectMenu()&&i.customId==="staff:apply") {
       const p=(await db`SELECT * FROM staff_panels WHERE guild=${guild.id}`)[0];
       const n=Number(i.values[0]);
-      if(!p||p.message!==i.message.id||!roles[n]||!await openings(guild.id,n))throw new Error("This position is unavailable.");
+      if(!p||p.message!==i.message.id||!roles[n]||!await openings(guild.id,n))throw new StaffError("This position is unavailable.");
       await i.deferReply({flags:MessageFlags.Ephemeral});
       const session=crypto.randomUUID();
       await db`DELETE FROM staff_sessions WHERE expires<=NOW()`;
       await db`INSERT INTO staff_sessions VALUES (${session},${i.user.id},${n},NOW()+INTERVAL '1 hour')`;
       const applicant=await guild.members.fetch({user:i.user.id,force:true});
-      await applicant.send({content:"**"+roles[n].name+" Application**\nSelect your current UTC offset. This application expires in one hour.",components:[zones.slice(0,19),zones.slice(19)].map((group,k)=>new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(new StringSelectMenuBuilder().setCustomId("staff:zone:"+session+":"+k).setPlaceholder(k?"UTC+04 to UTC+14":"UTC−12 to UTC+03:30").addOptions(group.map(z=>({label:"UTC"+z,value:z})))))});await i.editReply("Your application has been sent to your DMs.");return;
+      try { await applicant.send({content:"**"+roles[n].name+" Application**\nSelect your current UTC offset. This application expires in one hour.",components:[zones.slice(0,19),zones.slice(19)].map((group,k)=>new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(new StringSelectMenuBuilder().setCustomId("staff:zone:"+session+":"+k).setPlaceholder(k?"UTC+04 to UTC+14":"UTC−12 to UTC+03:30").addOptions(group.map(z=>({label:"UTC"+z,value:z})))))}); } catch(e) {
+        await db`DELETE FROM staff_sessions WHERE id=${session}`;
+        console.error("Application DM delivery failed",e);
+        const code=Number((e as {code?:number})?.code);
+        if(code===50007||code===50278)throw new StaffError("I couldn’t send your application by DM. Enable Direct Messages in this server’s privacy settings, make sure the bot is not blocked, and try again.");
+        throw new StaffError("Your application DM could not be delivered. Please try again later or contact staff.");
+      }
+      await i.editReply("Your application has been sent to your DMs.");return;
     }
     if(i.isStringSelectMenu()&&i.customId.startsWith("staff:zone:")) {
       const session=i.customId.split(":")[2], zone=i.values[0];
       const [s]=await db`SELECT * FROM staff_sessions WHERE id=${session} AND applicant=${i.user.id} AND expires>NOW()`;
-      if(!s)throw new Error("Application expired. Start again from the recruitment panel.");
+      if(!s)throw new StaffError("This application session has expired, was already submitted, or is no longer valid. Start again from the recruitment panel.");
       const n=Number(s.position);
-      if(!roles[n]||!zones.includes(zone))throw new Error("Invalid selection.");
+      if(!roles[n]||!zones.includes(zone))throw new StaffError("Invalid selection.");
       const modal=new ModalBuilder().setCustomId("staff:form:"+session+":"+zone).setTitle(roles[n].name+" Application");
       roles[n].questions.forEach((q,k)=>modal.addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(new TextInputBuilder().setCustomId("q"+k).setLabel(q.slice(0,45)).setStyle(TextInputStyle.Paragraph).setRequired(true).setMaxLength(900))));
       await i.showModal(modal);return;
@@ -109,19 +117,19 @@ export async function handleStaff(i:Interaction) {
       await i.deferReply({flags:MessageFlags.Ephemeral});
       const parts=i.customId.split(":"),session=parts[2],zone=parts.slice(3).join(":");
       const [s]=await db`SELECT * FROM staff_sessions WHERE id=${session} AND applicant=${i.user.id} AND expires>NOW()`;
-      if(!s)throw new Error("Application expired. Start again from the recruitment panel.");
+      if(!s)throw new StaffError("Application expired. Start again from the recruitment panel.");
       const n=Number(s.position);
-      if(!roles[n]||!zones.includes(zone)||!await openings(guild.id,n))throw new Error("This position is unavailable.");
+      if(!roles[n]||!zones.includes(zone)||!await openings(guild.id,n))throw new StaffError("This position is unavailable.");
       const key=guild.id+":"+i.user.id;
-      if(locks.has(key))throw new Error("Submission already in progress.");
+      if(locks.has(key))throw new StaffError("Submission already in progress.");
       locks.add(key);
       try {
         const house=(n===4||n===2)?await applicantHouse(guild,i.user.id):null;
-        if(house&&!await houseOpenings(guild.id,house,n))throw new Error("No openings remain for this position in your house.");
+        if(house&&!await houseOpenings(guild.id,house,n))throw new StaffError("No openings remain for this position in your house.");
         const pending=await db`SELECT id FROM staff_applications WHERE guild=${guild.id} AND applicant=${i.user.id} AND position=${n} AND status IN ('pending','accepted','accepting')`;
-        if(pending.length)throw new Error("You already have an active application for this position.");
+        if(pending.length)throw new StaffError("You already have an active application for this position.");
         const c=await guild.channels.fetch(reviewId);
-        if(c?.type!==ChannelType.GuildText||c.permissionsFor(guild.roles.everyone)?.has(P.ViewChannel))throw new Error("Private review channel unavailable.");
+        if(c?.type!==ChannelType.GuildText||c.permissionsFor(guild.roles.everyone)?.has(P.ViewChannel))throw new StaffError("Private review channel unavailable.");
         const id=crypto.randomUUID(), answers=JSON.stringify(roles[n].questions.map((_,k)=>i.fields.getTextInputValue("q"+k)));
         const [a]=await db`INSERT INTO staff_applications (id,guild,applicant,position,zone,answers,house) VALUES (${id},${guild.id},${i.user.id},${n},${zone},${answers},${house}) RETURNING *`;
         let m;
@@ -136,30 +144,30 @@ export async function handleStaff(i:Interaction) {
     }
     if(i.isButton()&&i.customId.startsWith("staff:")) {
       await i.deferReply({flags:MessageFlags.Ephemeral});
-      if(!i.inGuild())throw new Error("Review actions must be used in the server.");
+      if(!i.inGuild())throw new StaffError("Review actions must be used in the server.");
       const member=await guild.members.fetch(i.user.id);
-      if(i.channelId!==reviewId||!(member.permissions.has(P.Administrator)||member.roles.cache.some(r=>reviewers.includes(r.name))))throw new Error("Senior staff only.");
+      if(i.channelId!==reviewId||!(member.permissions.has(P.Administrator)||member.roles.cache.some(r=>reviewers.includes(r.name))))throw new StaffError("Senior staff only.");
       const [,action,id]=i.customId.split(":");
       const key=guild.id+":review";
-      if(locks.has(key))throw new Error("Another review is in progress. Try again.");
+      if(locks.has(key))throw new StaffError("Another review is in progress. Try again.");
       locks.add(key);
       try {
         const [a]=await db`SELECT * FROM staff_applications WHERE id=${id} AND guild=${guild.id}`;
-        if(!a||a.review_message!==i.message.id||a.status!=="pending")throw new Error("Application is no longer pending.");
+        if(!a||a.review_message!==i.message.id||a.status!=="pending")throw new StaffError("This review message is invalid or the application is no longer pending.");
         const r=roles[a.position];
         let dm=true;
         if(action==="accept") {
-          if(!await openings(guild.id,a.position))throw new Error("No openings remain.");
+          if(!await openings(guild.id,a.position))throw new StaffError("No openings remain.");
           if(a.position===4||a.position===2) {
             const house=await applicantHouse(guild,a.applicant);
-            if(a.house&&a.house!==house)throw new Error("Applicant changed houses; submit a new application.");
-            if(!await houseOpenings(guild.id,house,a.position))throw new Error("No openings remain for this position in this house.");
+            if(a.house&&a.house!==house)throw new StaffError("The applicant’s current house differs from the application. Ask them to submit a new application.");
+            if(!await houseOpenings(guild.id,house,a.position))throw new StaffError("No openings remain for this position in this house.");
             await db`UPDATE staff_applications SET house=${house} WHERE id=${id}`;
           }
           const target=await guild.members.fetch(a.applicant);
-          if(a.position===5)throw new Error("Apprentice is no longer a standalone application.");
+          if(a.position===5)throw new StaffError("Apprentice is no longer a standalone application.");
           const role=(await guild.roles.fetch()).find(x=>x.name==="Apprentice");
-          if(!role?.editable||role.permissions.has(P.Administrator))throw new Error("Apprentice role is not assignable.");
+          if(!role?.editable||role.permissions.has(P.Administrator))throw new StaffError("Apprentice role is not assignable.");
           await db`UPDATE staff_applications SET status='accepting' WHERE id=${id}`;
           try {await target.roles.add(role,"Approved staff application: "+r.name);}catch(e){await db`UPDATE staff_applications SET status='pending' WHERE id=${id}`;throw e;}
           await db`UPDATE staff_applications SET status='accepted' WHERE id=${id}`;
@@ -169,7 +177,7 @@ export async function handleStaff(i:Interaction) {
           await db`UPDATE staff_applications SET status='rejected' WHERE id=${id}`;
           dm=await notify(i,a.applicant,"Your application for **"+r.name+"** was not accepted. Thank you for applying.");
         } else if(action==="ticket") {
-          if(a.ticket)throw new Error("Ticket already exists.");
+          if(a.ticket)throw new StaffError("Ticket already exists.");
           await guild.members.fetch(a.applicant);
           const staff=(await guild.roles.fetch()).filter(x=>reviewers.includes(x.name));
           const allow=[P.ViewChannel,P.SendMessages,P.ReadMessageHistory];
@@ -177,15 +185,16 @@ export async function handleStaff(i:Interaction) {
           await db`UPDATE staff_applications SET ticket=${c.id} WHERE id=${id}`;
           await c.send({content:"Application discussion for <@"+a.applicant+">.",embeds:[applicationEmbed(a)],allowedMentions:{users:[a.applicant]}});
           dm=await notify(i,a.applicant,"Senior staff opened an application ticket: <#"+c.id+">");
-        } else throw new Error("Unknown action.");
+        } else throw new StaffError("Unknown action.");
         const [updated]=await db`SELECT * FROM staff_applications WHERE id=${id}`;
         await i.message.edit({embeds:[applicationEmbed(updated)],components:controls(id,updated.status,updated.ticket)});
-        await i.editReply("Review action completed."+(dm?"":" Applicant DM could not be delivered."));
+        await i.editReply("Review action completed."+(dm?"":" The applicant could not be notified by DM. Their privacy settings may prevent delivery; contact them separately."));
       } finally {locks.delete(key);}
     }
   } catch(e) {
     console.error("Staff application error",e);
-    const msg=e instanceof Error?e.message:"Application action failed.";
+    const code=Number((e as {code?:number})?.code);
+    const msg=e instanceof StaffError?e.message:code===10007?"The required server member could not be found.":code===50013||code===50001?"The bot lacks the permissions or access required for this action. Contact an administrator.":code===10003||code===10008?"The required channel or message no longer exists or is unavailable. Contact staff.":"The application action could not be completed or confirmed. Contact staff before retrying if you already submitted or reviewed an application.";
     if(i.isRepliable()) {if(i.deferred||i.replied)await i.editReply(msg).catch(console.error);else await i.reply({content:msg,flags:MessageFlags.Ephemeral}).catch(console.error);}
   }
 }
