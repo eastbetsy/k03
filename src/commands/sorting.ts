@@ -100,14 +100,13 @@ export async function onHouseReaction(reaction:MessageReaction|PartialMessageRea
   const key=guild.id+":"+user.id; if(locks.has(key)) return;
   locks.add(key);
   try {
-    const member=await guild.members.fetch(user.id);
+    const member=await guild.members.fetch({user:user.id,force:true});
     if(member.user.bot) return;
     const roles:Record<string,string>=JSON.parse(p.roles);
-    const existing=membership(guild.id,user.id);
     const held=houses.filter(h=>member.roles.cache.has(roles[h.name]));
-    if(existing || held.length) {
-      if(!existing && held.length===1) save(guild.id,user.id,held[0].name);
-      const current=existing?.house || held[0]?.name;
+    if(held.length) {
+      if(held.length===1) save(guild.id,user.id,held[0].name);
+      const current=held[0]?.name;
       if(current!==h.name || held.length>1) await member.send({content:"Your house selection is locked. Open a support ticket to request a transfer."}).catch(e=>console.warn("Could not DM house selection notice",e));
       return;
     }
@@ -130,5 +129,10 @@ export async function onHouseReaction(reaction:MessageReaction|PartialMessageRea
 export async function restoreHouse(member:GuildMember) {
   if(member.guild.id!==environment.guildId || member.user.bot) return;
   const p=panel(member.guild.id), m=membership(member.guild.id,member.id);
-  if(p && m) await assign(member,m.house,JSON.parse(p.roles));
+  if(p && m) {
+    const roles:Record<string,string>=JSON.parse(p.roles);
+    const held=houses.filter(h=>member.roles.cache.has(roles[h.name]));
+    if(held.length===1) save(member.guild.id,member.id,held[0].name);
+    else if(!held.length) db.run("DELETE FROM membership WHERE guild=? AND user=?",[member.guild.id,member.id]);
+  }
 }
