@@ -12,6 +12,7 @@ const roles = [
   {name:"Keeper", slots:12, description:"Share verified K-pop news, releases and comeback updates for your house (3 positions per house).", questions:["Weekly availability","Which artists and generations do you follow?","Which news sources do you use?","How would you verify rumors and reports?"]},
   {name:"Apprentice", slots:0, description:"Learn staff responsibilities under supervision.", questions:["Weekly availability","Why do you want to join staff?","Preferred department and relevant skills","How do you respond to feedback?"]}
 ];
+const roleEmojis = ["🛡️","⚖️","🏰","🎮","📰","📚"];
 const zones = ["-12","-11","-10","-09:30","-09","-08","-07","-06","-05","-04","-03:30","-03","-02","-01","+00","+01","+02","+03","+03:30","+04","+04:30","+05","+05:30","+05:45","+06","+06:30","+07","+08","+08:45","+09","+09:30","+10","+10:30","+11","+12","+12:45","+13","+14"];
 const reviewers = ["Headmaster","Deputy Headmaster","High Council","Head Prefect"];
 await db`CREATE TABLE IF NOT EXISTS staff_panels (guild TEXT PRIMARY KEY, channel TEXT NOT NULL, message TEXT NOT NULL)`;
@@ -39,10 +40,10 @@ async function openings(guild:string, position:number) {
 }
 async function payload(guild:string) {
   const counts = await Promise.all(roles.map((_,n)=>openings(guild,n)));
-  const embed = new EmbedBuilder().setTitle("The K:03 Society | Staff Applications").setDescription("Staff applications are open for the positions listed below. Select a position to complete its application form. Applications are reviewed privately by senior staff.").setColor(0x7564a5);
+  const embed = new EmbedBuilder().setTitle("✦ The K:03 Society | Staff Recruitment").setDescription("**Staff applications are now open!**\n\nExplore the available positions below and select a role to begin your application. All submissions are reviewed privately by senior staff.\n\nApproved applicants begin as **Apprentices**.").setColor(0x7564a5);
   const houseCounts=await Promise.all(houseNames.map(h=>houseOpenings(guild,h)));
-  roles.forEach((r,n)=>n!==5&&embed.addFields({name:r.name+" — "+counts[n]+" opening"+(counts[n]===1?"":"s"),value:r.description+(n===4?"\n"+houseNames.map((h,k)=>h+": "+houseCounts[k]).join(" | "):"")}));
-  const options = roles.flatMap((r,n)=>counts[n]>0?[{label:r.name,value:String(n)}]:[]);
+  roles.forEach((r,n)=>n!==5&&embed.addFields({name:roleEmojis[n]+" "+r.name+" — "+counts[n]+" opening"+(counts[n]===1?"":"s"),value:r.description+(n===4?"\n"+houseNames.map((h,k)=>["🩷","🖤","💚","💜"][k]+" **"+h+"**: "+houseCounts[k]).join("  •  "):"")}));
+  const options = roles.flatMap((r,n)=>counts[n]>0?[{label:r.name,value:String(n),emoji:roleEmojis[n]}]:[]);
   return {embeds:[embed],components:options.length?[new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(new StringSelectMenuBuilder().setCustomId("staff:apply").setPlaceholder("Select a staff position").addOptions(options))]:[]};
 }
 export async function refreshStaffPanel(guild:Guild) {
@@ -63,7 +64,7 @@ function controls(id:string, status:string, ticket?:string) {
 function applicationEmbed(a:any) {
   const r=roles[a.position];
   const answers=JSON.parse(a.answers) as string[];
-  return new EmbedBuilder().setTitle(r.name+" application").setDescription("Applicant: <@"+a.applicant+"> ("+a.applicant+")\nApplication ID: "+a.id+"\nTime zone: UTC"+a.zone+(a.house?"\nHouse: "+a.house:"")+"\nStatus: "+a.status+(a.ticket?"\nTicket: <#"+a.ticket+">":"")).setTimestamp(new Date(a.created_at)).addFields(r.questions.map((q,n)=>({name:q,value:answers[n]})));
+  return new EmbedBuilder().setTitle(roleEmojis[a.position]+" "+r.name+" Application").setDescription("Applicant: <@"+a.applicant+"> ("+a.applicant+")\nApplication ID: "+a.id+"\nTime zone: UTC"+a.zone+(a.house?"\nHouse: "+a.house:"")+"\nStatus: "+a.status+(a.ticket?"\nTicket: <#"+a.ticket+">":"")).setTimestamp(new Date(a.created_at)).addFields(r.questions.map((q,n)=>({name:q,value:answers[n]})));
 }
 async function notify(i:Interaction, user:string, message:string) {
   try { await (await i.client.users.fetch(user)).send(message); return true; } catch { return false; }
@@ -114,7 +115,7 @@ export async function handleStaff(i:Interaction) {
         try {m=await c.send({embeds:[applicationEmbed(a)],components:controls(id,"pending"),allowedMentions:{parse:[]}});}
         catch(e){await db`DELETE FROM staff_applications WHERE id=${id}`;throw e;}
         await db`UPDATE staff_applications SET review_message=${m.id} WHERE id=${id}`;
-        const msg="Your application for **"+roles[n].name+"** has been received by The K:03 Society. Senior staff will contact you if further information is required.";
+        const msg="**✓ Application Received**\n\nYour application for **"+roles[n].name+"** has been received by The K:03 Society. Senior staff will contact you if further information is required.";
         await i.editReply(msg);
         await notify(i,i.user.id,msg);
       } finally {locks.delete(key);}
