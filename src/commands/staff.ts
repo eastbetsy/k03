@@ -32,6 +32,7 @@ async function houseOpenings(guild:string,house:string,position:number) {
   const [r]=await db`SELECT COUNT(*)::int AS n FROM staff_applications WHERE guild=${guild} AND position=${position} AND house=${house} AND status IN ('accepted','accepting')`;
   return Math.max(0,(position===2?1:3)-Number(r.n));
 }
+await db`CREATE TABLE IF NOT EXISTS staff_sessions (id TEXT PRIMARY KEY, applicant TEXT NOT NULL, position INTEGER NOT NULL, expires TIMESTAMPTZ NOT NULL)`;
 const locks = new Set<string>();
 export const staffCommand = new SlashCommandBuilder().setName("staffapp").setDescription("Publish or update staff recruitment").setDefaultMemberPermissions(P.Administrator);
 async function openings(guild:string, position:number) {
@@ -71,12 +72,12 @@ async function notify(i:Interaction, user:string, message:string) {
   try { await (await i.client.users.fetch(user)).send(message); return true; } catch { return false; }
 }
 export async function handleStaff(i:Interaction) {
-  if(!i.inGuild()||i.guildId!==environment.guildId||!i.guild)return;
-  const guild=i.guild;
+  if(i.inGuild()&&i.guildId!==environment.guildId)return;
+  const guild=i.guild??await i.client.guilds.fetch(environment.guildId);
   try {
     if(i.isChatInputCommand()&&i.commandName==="staffapp") {
       await i.deferReply({flags:MessageFlags.Ephemeral});
-      if(!i.memberPermissions?.has(P.Administrator))throw new Error("Administrator required.");
+      if(!i.inGuild()||!i.memberPermissions?.has(P.Administrator))throw new Error("Administrator required.");
       if(!i.channel?.isSendable())throw new Error("Use a text channel.");
       const p=(await db`SELECT * FROM staff_panels WHERE guild=${guild.id}`)[0];
       if(p)await refreshStaffPanel(guild);
@@ -87,18 +88,28 @@ export async function handleStaff(i:Interaction) {
       const p=(await db`SELECT * FROM staff_panels WHERE guild=${guild.id}`)[0];
       const n=Number(i.values[0]);
       if(!p||p.message!==i.message.id||!roles[n]||!await openings(guild.id,n))throw new Error("This position is unavailable.");
-      await i.reply({flags:MessageFlags.Ephemeral,content:"Select your current UTC offset.",components:[zones.slice(0,19),zones.slice(19)].map((group,k)=>new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(new StringSelectMenuBuilder().setCustomId("staff:zone:"+n+":"+k).setPlaceholder(k?"UTC+04 to UTC+14":"UTC−12 to UTC+03:30").addOptions(group.map(z=>({label:"UTC"+z,value:z})))))});return;
+      await i.deferReply({flags:MessageFlags.Ephemeral});
+      const session=crypto.randomUUID();
+      await db`DELETE FROM staff_sessions WHERE expires<=NOW()`;
+      await db`INSERT INTO staff_sessions VALUES (${session},${i.user.id},${n},NOW()+INTERVAL '1 hour')`;
+      await i.user.send({content:"**"+roles[n].name+" Application**\nSelect your current UTC offset. This application expires in one hour.",components:[zones.slice(0,19),zones.slice(19)].map((group,k)=>new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(new StringSelectMenuBuilder().setCustomId("staff:zone:"+session+":"+k).setPlaceholder(k?"UTC+04 to UTC+14":"UTC−12 to UTC+03:30").addOptions(group.map(z=>({label:"UTC"+z,value:z})))))});await i.editReply("Your application has been sent to your DMs.");return;
     }
     if(i.isStringSelectMenu()&&i.customId.startsWith("staff:zone:")) {
-      const n=Number(i.customId.split(":")[2]), zone=i.values[0];
+      const session=i.customId.split(":")[2], zone=i.values[0];
+      const [s]=await db`SELECT * FROM staff_sessions WHERE id=${session} AND applicant=${i.user.id} AND expires>NOW()`;
+      if(!s)throw new Error("Application expired. Start again from the recruitment panel.");
+      const n=Number(s.position);
       if(!roles[n]||!zones.includes(zone))throw new Error("Invalid selection.");
-      const modal=new ModalBuilder().setCustomId("staff:form:"+n+":"+zone).setTitle(roles[n].name+" Application");
+      const modal=new ModalBuilder().setCustomId("staff:form:"+session+":"+zone).setTitle(roles[n].name+" Application");
       roles[n].questions.forEach((q,k)=>modal.addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(new TextInputBuilder().setCustomId("q"+k).setLabel(q.slice(0,45)).setStyle(TextInputStyle.Paragraph).setRequired(true).setMaxLength(900))));
       await i.showModal(modal);return;
     }
     if(i.isModalSubmit()&&i.customId.startsWith("staff:form:")) {
       await i.deferReply({flags:MessageFlags.Ephemeral});
-      const parts=i.customId.split(":"),n=Number(parts[2]),zone=parts.slice(3).join(":");
+      const parts=i.customId.split(":"),session=parts[2],zone=parts.slice(3).join(":");
+      const [s]=await db`SELECT * FROM staff_sessions WHERE id=${session} AND applicant=${i.user.id} AND expires>NOW()`;
+      if(!s)throw new Error("Application expired. Start again from the recruitment panel.");
+      const n=Number(s.position);
       if(!roles[n]||!zones.includes(zone)||!await openings(guild.id,n))throw new Error("This position is unavailable.");
       const key=guild.id+":"+i.user.id;
       if(locks.has(key))throw new Error("Submission already in progress.");
@@ -117,13 +128,14 @@ export async function handleStaff(i:Interaction) {
         catch(e){await db`DELETE FROM staff_applications WHERE id=${id}`;throw e;}
         await db`UPDATE staff_applications SET review_message=${m.id} WHERE id=${id}`;
         const msg="**✓ Application Received**\n\nYour application for **"+roles[n].name+"** has been received by The K:03 Society. Senior staff will contact you if further information is required.";
+        await db`DELETE FROM staff_sessions WHERE id=${session}`;
         await i.editReply(msg);
-        await notify(i,i.user.id,msg);
       } finally {locks.delete(key);}
       return;
     }
     if(i.isButton()&&i.customId.startsWith("staff:")) {
       await i.deferReply({flags:MessageFlags.Ephemeral});
+      if(!i.inGuild())throw new Error("Review actions must be used in the server.");
       const member=await guild.members.fetch(i.user.id);
       if(i.channelId!==reviewId||!(member.permissions.has(P.Administrator)||member.roles.cache.some(r=>reviewers.includes(r.name))))throw new Error("Senior staff only.");
       const [,action,id]=i.customId.split(":");
