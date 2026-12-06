@@ -41,19 +41,41 @@ async function createStaffRoles(guild: Guild) {
   }
   for (const role of ordered) if (!role.hoist) await role.setHoist(true,"Display staff roles separately");
 
+  const council = current.find(role=>role.name.toLowerCase()==="house council") ??
+    await guild.roles.create({name:"House Council",permissions:[],hoist:false,reason:"Shared staff access"});
+  if (!council.editable) throw new Error("House Council role is above bot hierarchy");
+  if (council.hoist) await council.setHoist(false);
+  const staffIds = new Set(ordered.map(role=>role.id));
+  const syncMember = async (member: import("discord.js").GuildMember) => {
+    const isStaff = member.roles.cache.some(role=>staffIds.has(role.id));
+    if (isStaff && !member.roles.cache.has(council.id)) await member.roles.add(council.id,"Staff access synchronization");
+    else if (!isStaff && member.roles.cache.has(council.id)) await member.roles.remove(council.id,"Staff access synchronization");
+  };
+  const members = await guild.members.fetch();
+  for (const member of members.values()) await syncMember(member);
+  guild.client.on("guildMemberUpdate", (_old,member)=>{
+    if(member.guild.id===guild.id) void syncMember(member).catch(console.error);
+  });
+  guild.client.on("guildMemberAdd", member=>{
+    if(member.guild.id===guild.id) void syncMember(member).catch(console.error);
+  });
+
   const channels = await guild.channels.fetch();
-  const overwrites = [
+  const base = [
     { id: guild.id, deny: [P.ViewChannel] },
-    ...ordered.map(role=>({id:role.id,allow:[P.ViewChannel,P.SendMessages,P.ReadMessageHistory,P.Connect,P.Speak]})),
     { id: guild.members.me!.id, allow: [P.ViewChannel,P.SendMessages,P.ManageChannels,P.ManageRoles] },
   ];
+  const access = (id:string)=>({id,allow:[P.ViewChannel,P.SendMessages,P.ReadMessageHistory]});
+  const overwrites = [...base,access(council.id)];
   let category = channels.find(c=>c?.type===ChannelType.GuildCategory && c.name.toLowerCase()==="staff");
   if (!category) category = await guild.channels.create({name:"Staff",type:ChannelType.GuildCategory,permissionOverwrites:overwrites});
   else await category.permissionOverwrites.set(overwrites);
-  for (const name of ["staff-chat","staff-announcements","moderation","staff-planning"]) {
-    const existing = channels.find(c=>c?.parentId===category!.id && c.name===name && c.type===ChannelType.GuildText);
-    if (!existing) await guild.channels.create({name,type:ChannelType.GuildText,parent:category.id,permissionOverwrites:overwrites});
-    else await existing.lockPermissions();
+  const general = ["staff-chat","staff-announcements","moderation","staff-planning"];
+  const dedicated = ordered.map(role=>({name:role.name.toLowerCase().replace(/ /g,"-"),overwrites:[...base,access(role.id)]}));
+  for (const config of [...general.map(name=>({name,overwrites})),...dedicated]) {
+    const existing = channels.find(c=>c?.parentId===category!.id && c.name===config.name && c.type===ChannelType.GuildText);
+    if (!existing) await guild.channels.create({name:config.name,type:ChannelType.GuildText,parent:category.id,permissionOverwrites:config.overwrites});
+    else await existing.permissionOverwrites.set(config.overwrites);
   }
 }
 
