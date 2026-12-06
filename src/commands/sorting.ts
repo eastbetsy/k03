@@ -112,6 +112,7 @@ export async function onHouseReaction(reaction:MessageReaction|PartialMessageRea
       return;
     }
     const groups=await assign(member,h.name,roles);
+    let delivered=false;
     try {
     await member.send({content:"<@"+user.id+">",allowedMentions:{users:[user.id]},embeds:[new EmbedBuilder().setTitle(h.emoji+" Welcome to House "+h.name+"!").setColor(h.color).setDescription("You have officially been sorted into <@&"+roles[h.name]+">.\n\n"+(groups.length?"You now have access to the following categories and channels:":"No additional channels were unlocked."))]});
     for(const group of groups) {
@@ -120,7 +121,10 @@ export async function onHouseReaction(reaction:MessageReaction|PartialMessageRea
       for(const line of lines) { if(chunk.length+line.length+1>1900){await member.send({content:chunk,allowedMentions:{parse:[]}});chunk=heading;} chunk+="\n"+line; }
       await member.send({content:chunk,allowedMentions:{parse:[]}});
     }
+      delivered=true;
     } catch(e) { console.warn("Could not DM house confirmation",e); }
+    const channel=reaction.message.channel;
+    if(channel.isSendable()) await channel.send({content:"<@"+user.id+">, "+(delivered?"your house assignment is complete. Your confirmation has been sent via DM.":"your house assignment is complete, but I could not deliver the full confirmation via DM. Please check your DM settings."),allowedMentions:{users:[user.id]}}).catch(e=>console.warn("Could not post DM delivery status",e));
   } finally { locks.delete(key); }
 }
 export async function restoreHouse(member:GuildMember) {
