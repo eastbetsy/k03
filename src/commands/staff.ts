@@ -24,6 +24,9 @@ function zoneMenu(session:string,region:string,page:number) {
   rows.push(new ActionRowBuilder<ButtonBuilder>().addComponents(new ButtonBuilder().setCustomId("staff:page:"+session+":"+region+":"+Math.max(0,page-1)).setLabel("Previous").setStyle(ButtonStyle.Secondary).setDisabled(page===0),new ButtonBuilder().setCustomId("staff:page:"+session+":"+region+":"+(page+1)).setLabel("Next").setStyle(ButtonStyle.Secondary).setDisabled((page+1)*25>=list.length)));
   return rows;
 }
+function cancelMenu(session:string) {
+  return new ActionRowBuilder<ButtonBuilder>().addComponents(new ButtonBuilder().setCustomId("staff:cancel:"+session).setLabel("Cancel Application").setStyle(ButtonStyle.Danger));
+}
 function regionMenu(session:string) {
   return new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(new StringSelectMenuBuilder().setCustomId("staff:region:"+session).setPlaceholder("Select your geographical region").addOptions(regions.map(r=>({label:r,value:r}))));
 }
@@ -67,8 +70,8 @@ export async function refreshOpenApplications(guild:Guild) {
       }
       if(!m||!matches(m)){console.warn("Open application DM not found",s.id);continue;}
       await db`UPDATE staff_sessions SET dm_message=${m.id} WHERE id=${s.id}`;
-      if(m.components.some(row=>"components" in row&&row.components.some(component=>"customId" in component&&component.customId==="staff:region:"+s.id)))continue;
-      await m.edit({content:"**"+roles[Number(s.position)].name+" Application**\nSelect your geographical region and time zone. This application expires <t:"+Math.floor(new Date(s.expires).getTime()/1000)+":R>.",components:[regionMenu(s.id)]});
+      if(m.components.some(row=>"components" in row&&row.components.some(component=>"customId" in component&&component.customId==="staff:cancel:"+s.id)))continue;
+      await m.edit({content:"**"+roles[Number(s.position)].name+" Application**\nSelect your geographical region and time zone. This application expires <t:"+Math.floor(new Date(s.expires).getTime()/1000)+":R>.",components:[regionMenu(s.id),cancelMenu(s.id)]});
     }catch(e){console.error("Open application DM refresh failed",s.id,e);}
   }
 }
@@ -133,7 +136,7 @@ export async function handleStaff(i:Interaction) {
       await db`DELETE FROM staff_sessions WHERE expires<=NOW()`;
       await db`INSERT INTO staff_sessions (id,applicant,position,expires) VALUES (${session},${i.user.id},${n},NOW()+INTERVAL '1 hour')`;
       const applicant=await guild.members.fetch({user:i.user.id,force:true});
-      try { const dmMessage=await applicant.send({content:"**"+roles[n].name+" Application**\nSelect your geographical region and time zone. This application expires in one hour.",components:[regionMenu(session)]}); await db`UPDATE staff_sessions SET dm_message=${dmMessage.id} WHERE id=${session}`; } catch(e) {
+      try { const dmMessage=await applicant.send({content:"**"+roles[n].name+" Application**\nSelect your geographical region and time zone. This application expires in one hour.",components:[regionMenu(session),cancelMenu(session)]}); await db`UPDATE staff_sessions SET dm_message=${dmMessage.id} WHERE id=${session}`; } catch(e) {
         await db`DELETE FROM staff_sessions WHERE id=${session}`;
         console.error("Application DM delivery failed",e);
         const code=Number((e as {code?:number})?.code);
@@ -142,6 +145,18 @@ export async function handleStaff(i:Interaction) {
       }
       await i.editReply("Your application has been sent to your DMs.");return;
     }
+    if(i.isButton()&&i.customId.startsWith("staff:cancel:")) {
+      const session=i.customId.split(":")[2];
+      const key=guild.id+":"+i.user.id;
+      if(locks.has(key))throw new StaffError("Submission already in progress.");
+      locks.add(key);
+      try {
+        const [s]=await db`DELETE FROM staff_sessions WHERE id=${session} AND applicant=${i.user.id} AND expires>NOW() RETURNING id`;
+        if(!s)throw new StaffError("This application session is no longer active.");
+        await i.update({content:"Your application has been cancelled. You can start a new application from the recruitment panel.",components:[]});
+      }finally{locks.delete(key);}
+      return;
+    }
     if((i.isStringSelectMenu()&&i.customId.startsWith("staff:region:"))||(i.isButton()&&i.customId.startsWith("staff:page:"))) {
       const [, ,session,r,p]=i.customId.split(":");
       const [s]=await db`SELECT * FROM staff_sessions WHERE id=${session} AND applicant=${i.user.id} AND expires>NOW()`;
@@ -149,7 +164,7 @@ export async function handleStaff(i:Interaction) {
       const region=i.isStringSelectMenu()?i.values[0]:r;
       const page=i.isStringSelectMenu()?0:Number(p);
       if(!regions.includes(region)||!Number.isInteger(page)||page<0||page*25>=zones.filter(z=>z.split("/")[0]===region).length)throw new StaffError("Invalid time zone page.");
-      await i.update({components:[regionMenu(session),...zoneMenu(session,region,page)]});return;
+      await i.update({components:[regionMenu(session),...zoneMenu(session,region,page),cancelMenu(session)]});return;
     }
     if(i.isStringSelectMenu()&&i.customId.startsWith("staff:zone:")) {
       const session=i.customId.split(":")[2], zone=i.values[0];
