@@ -406,7 +406,7 @@ export async function handleStaff(i:Interaction) {
           await db`UPDATE staff_applications SET ticket=${c.id} WHERE id=${id}`;
           await db`INSERT INTO staff_tickets (channel,guild,applicant,application) VALUES (${c.id},${guild.id},${a.applicant},${id})`;
           await c.send({content:"Application discussion for <@"+a.applicant+">.",embeds:[applicationEmbed(a)],components:ticketControls(),allowedMentions:{users:[a.applicant]}});
-          dm=await notify(i,a.applicant,"Senior staff opened an application ticket: <#"+c.id+">");
+          dm=await notify(i,a.applicant,"Senior staff are requesting additional information regarding your application. Please respond in <#"+c.id+"> within 48 hours. Failure to respond within this timeframe will result in your application being revoked, and you will need to reapply.");
         } else throw new StaffError("Unknown action.");
         const [updated]=await db`SELECT * FROM staff_applications WHERE id=${id}`;
         await i.message.edit({embeds:[applicationEmbed(updated)],components:controls(id,updated.status,updated.ticket)});
