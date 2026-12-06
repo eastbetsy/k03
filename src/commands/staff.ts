@@ -14,6 +14,7 @@ const roles = [
 ];
 const roleEmojis = ["🛡️","⚖️","🏰","🎮","📰","📚"];
 const zones = [...new Set([...Intl.supportedValuesOf("timeZone"),"Etc/UTC"])].sort();
+function validZone(z:string) { return typeof z==="string" && z.trim().length>0 && z.length<=80 && /^[\p{L}\p{N} /_:+().-]+$/u.test(z); }
 function zoneName(z:string) {
   try {return new Intl.DateTimeFormat("en",{timeZone:z,timeZoneName:"longGeneric"}).formatToParts(new Date()).find(p=>p.type==="timeZoneName")?.value??z;}catch{return z;}
 }
@@ -23,7 +24,7 @@ function applicationIntro(position:number,expires:Date) {
 }
 function questionPrompt(position:number,step:number) {
  const questions=roles[position].questions;
- return step===0?"**Question 1 of "+(questions.length+1)+" — Time zone**\nEnter your IANA time zone (Region/City), e.g. America/New_York or Asia/Seoul.":"**Question "+(step+1)+" of "+(questions.length+1)+"**\n"+questions[step-1];
+ return step===0?"**Question 1 of "+(questions.length+1)+" — Time zone**\nWhat is your time zone? (e.g. EST, PST, GMT, CET, IST, KST or UTC+8)":"**Question "+(step+1)+" of "+(questions.length+1)+"**\n"+questions[step-1];
 }
 function cancelMenu(session:string,review=false) {
   return new ActionRowBuilder<ButtonBuilder>().addComponents(new ButtonBuilder().setCustomId("staff:cancel:"+session).setLabel(review?"Revoke Application":"Cancel Application").setStyle(ButtonStyle.Danger));
@@ -95,7 +96,7 @@ export async function handleApplicationMessage(m:Message) {
  if(draft.answers.length>=questions.length){await m.reply("Your answers are ready for review. Use Submit Application or Edit Answers.");return;}
  const answer=m.content.trim();
  if(!draft.zone){
-   try{if(!answer.includes("/")||answer.length>100)throw Error();new Intl.DateTimeFormat("en",{timeZone:answer});}catch{await m.reply("Enter a valid IANA time zone, such as Asia/Seoul.");return;}
+   if(!validZone(answer)){await m.reply("Enter your time zone, such as EST, GMT, KST or UTC+8.");return;}
    draft.zone=answer;
  }else{
    if(!answer||answer.length>900){await m.reply("Your answer must contain 1–900 characters.");return;}
@@ -108,7 +109,7 @@ export async function handleApplicationMessage(m:Message) {
    await m.reply({content:questionPrompt(s.position,draft.answers.length+1),allowedMentions:{parse:[],repliedUser:false}});
    return;
  }
- await original.edit({content:"Please confirm your application below.",embeds:[new EmbedBuilder().setTitle(roles[s.position].name+" | Application Review").setColor(0x7564a5).setDescription("Review your answers before submitting. Nothing is sent to staff until you confirm.").addFields({name:"1. Time zone",value:draft.zone+" — "+zoneName(draft.zone)},...questions.map((q,k)=>({name:(k+2)+". "+q,value:draft.answers[k]}))).setFooter({text:"Submit to confirm • Edit to revise • Revoke to withdraw"})],components:[reviewMenu(s.id),cancelMenu(s.id,true)],allowedMentions:{parse:[]}});
+ await original.edit({content:"Please confirm your application below.",embeds:[new EmbedBuilder().setTitle(roles[s.position].name+" | Application Review").setColor(0x7564a5).setDescription("Review your answers before submitting. Nothing is sent to staff until you confirm.").addFields({name:"1. Time zone",value:draft.zone},...questions.map((q,k)=>({name:(k+2)+". "+q,value:draft.answers[k]}))).setFooter({text:"Submit to confirm • Edit to revise • Revoke to withdraw"})],components:[reviewMenu(s.id),cancelMenu(s.id,true)],allowedMentions:{parse:[]}});
  await m.reply("All questions are complete. Review your application above, then submit, edit or revoke it.");
  }finally{locks.delete(key);}
 }
@@ -147,7 +148,7 @@ function controls(id:string, status:string, ticket?:string) {
 function applicationEmbed(a:any) {
   const r=roles[a.position];
   const answers=JSON.parse(a.answers) as string[];
-  return new EmbedBuilder().setTitle(roleEmojis[a.position]+" "+r.name+" Application").setDescription("Applicant: <@"+a.applicant+"> ("+a.applicant+")\nApplication ID: "+a.id+"\nTime zone: "+(/^[+-]/.test(a.zone)?"UTC"+a.zone:a.zone+" — "+zoneName(a.zone))+(a.house?"\nHouse: "+a.house:"")+"\nStatus: "+a.status+(a.ticket?"\nTicket: <#"+a.ticket+">":"")).setTimestamp(new Date(a.created_at)).addFields(r.questions.map((q,n)=>({name:q,value:answers[n]})));
+  return new EmbedBuilder().setTitle(roleEmojis[a.position]+" "+r.name+" Application").setDescription("Applicant: <@"+a.applicant+"> ("+a.applicant+")\nApplication ID: "+a.id+"\nTime zone: "+(/^[+-]/.test(a.zone)?"UTC"+a.zone:a.zone)+(a.house?"\nHouse: "+a.house:"")+"\nStatus: "+a.status+(a.ticket?"\nTicket: <#"+a.ticket+">":"")).setTimestamp(new Date(a.created_at)).addFields(r.questions.map((q,n)=>({name:q,value:answers[n]})));
 }
 async function notify(i:Interaction, user:string, message:string) {
   try { await (await i.client.users.fetch(user)).send(message); return true; } catch { return false; }
@@ -229,7 +230,7 @@ export async function handleStaff(i:Interaction) {
       if(!s.draft||JSON.parse(s.draft).answers.length!==roles[s.position].questions.length)throw new StaffError("Answer all questions before submitting.");
       const {zone,answers:submittedAnswers}=JSON.parse(s.draft);
       const n=Number(s.position);
-      if(!zone||!zone.includes("/")||!(()=>{try{new Intl.DateTimeFormat("en",{timeZone:zone});return true;}catch{return false;}})())throw new StaffError("Enter a valid IANA time zone, such as America/New_York or Asia/Seoul. Reopen the application to try again.");
+      if(!validZone(zone))throw new StaffError("Enter your time zone, such as EST, GMT, KST or UTC+8.");
       if(!roles[n]||!await openings(guild.id,n))throw new StaffError("This position is unavailable.");
       const key=guild.id+":"+i.user.id;
       if(locks.has(key))throw new StaffError("Submission already in progress.");
