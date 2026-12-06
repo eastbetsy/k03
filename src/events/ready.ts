@@ -1,9 +1,9 @@
 import { type Client } from "discord.js";
 import { environment } from "../config/environment";
-import { serverCommand } from "../commands/server";
+import { sortingCommand } from "../commands/sorting";
 export async function onReady(client: Client<true>) {
   await client.application.commands.set([]);
   const guild = await client.guilds.fetch(environment.guildId);
-  await guild.commands.set([serverCommand.data.toJSON()]);
-  console.log("Server command registered in " + guild.name);
+  await guild.commands.set([sortingCommand.toJSON()]);
+  console.log("Sorting command registered in " + guild.name);
 }
