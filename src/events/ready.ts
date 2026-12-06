@@ -70,12 +70,25 @@ async function createStaffRoles(guild: Guild) {
   let category = channels.find(c=>c?.type===ChannelType.GuildCategory && c.name.toLowerCase()==="staff");
   if (!category) category = await guild.channels.create({name:"Staff",type:ChannelType.GuildCategory,permissionOverwrites:overwrites});
   else await category.permissionOverwrites.set(overwrites);
-  const general = ["staff-chat","staff-announcements","moderation","staff-planning"];
-  const dedicated = ordered.map(role=>({name:role.name.toLowerCase().replace(/ /g,"-"),overwrites:[...base,access(role.id)]}));
-  for (const config of [...general.map(name=>({name,overwrites})),...dedicated]) {
+  const general = ["staff-chat","staff-announcements","staff-planning"];
+  const hierarchy = [
+    {name:"trainees",overwrites},
+    {name:"moderators",overwrites:[...base,...ordered.slice(0,5).map(role=>access(role.id))]},
+    {name:"senior-moderators",overwrites:[...base,...ordered.slice(0,4).map(role=>access(role.id))]},
+    {name:"admins",overwrites:[...base,...ordered.slice(0,3).map(role=>access(role.id))]},
+    {name:"leadership",overwrites:[...base,...ordered.slice(0,2).map(role=>access(role.id))]},
+  ];
+  for (const config of [...general.map(name=>({name,overwrites})),...hierarchy]) {
     const existing = channels.find(c=>c?.parentId===category!.id && c.name===config.name && c.type===ChannelType.GuildText);
     if (!existing) await guild.channels.create({name:config.name,type:ChannelType.GuildText,parent:category.id,permissionOverwrites:config.overwrites});
     else await existing.permissionOverwrites.set(config.overwrites);
+  }
+  const obsolete = new Set(ordered.map(role=>role.name.toLowerCase().replace(/ /g,"-")));
+  obsolete.add("moderation");
+  for (const channel of channels.values()) {
+    if (channel?.parentId===category.id && channel.type===ChannelType.GuildText && obsolete.has(channel.name)) {
+      await channel.delete("Replace individual staff channels with hierarchy-based channels");
+    }
   }
 }
 
