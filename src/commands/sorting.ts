@@ -11,7 +11,7 @@ const houses = [
 const db = new Database(Bun.env.SORTING_DB_PATH || "sorting.sqlite", { create: true });
 db.run("CREATE TABLE IF NOT EXISTS sorting (guild TEXT PRIMARY KEY, channel TEXT NOT NULL, message TEXT NOT NULL, roles TEXT NOT NULL)");
 db.run("DROP TABLE IF EXISTS membership");
-db.run("CREATE TABLE IF NOT EXISTS sorting_deployments (guild TEXT PRIMARY KEY, deployment TEXT NOT NULL)");
+db.run("DROP TABLE IF EXISTS sorting_deployments");
 type Panel = { channel: string; message: string; roles: string };
 const panel = (guild: string) => db.query<Panel, [string]>("SELECT channel,message,roles FROM sorting WHERE guild=?").get(guild);
 const locks = new Set<string>();
@@ -34,23 +34,25 @@ function sortingPayload() {
   const row=new ActionRowBuilder<ButtonBuilder>().addComponents(...houses.map(h=>new ButtonBuilder().setCustomId("sorting:"+h.name).setLabel("House "+h.name).setEmoji(h.emoji).setStyle(ButtonStyle.Secondary)));
   return {embeds:[new EmbedBuilder().setTitle("✦ The Sorting Ceremony").setDescription(description).setColor(0x7564a5)],components:[row]};
 }
-const deployments = db.query("SELECT deployment FROM sorting_deployments WHERE guild=?");
 export async function refreshSortingOnDeployment(guild:Guild) {
-  const id=Bun.env.RAILWAY_DEPLOYMENT_ID;
-  if(!id || !panel(guild.id)) return;
-  const previous=deployments.get(guild.id) as {deployment:string}|null;
-  if(previous?.deployment===id) return;
-  await refreshSortingPanel(guild);
-  db.run("INSERT OR REPLACE INTO sorting_deployments VALUES (?,?)",[guild.id,id]);
+  if(!Bun.env.RAILWAY_DEPLOYMENT_ID || !panel(guild.id)) return;
+  await refreshSortingPanel(guild, true);
 }
-export async function refreshSortingPanel(guild:Guild):Promise<Message|null> {
+export async function refreshSortingPanel(guild:Guild, onlyIfChanged=false):Promise<Message|null> {
   const p=panel(guild.id);
   if(!p) { console.warn("No saved sorting panel; configure persistent storage and run setup."); return null; }
   const channel=await guild.channels.fetch(p.channel);
   if(!channel?.isTextBased()) throw new Error("Saved sorting channel is unavailable.");
   const msg=await channel.messages.fetch(p.message);
   if(msg.author.id!==guild.client.user.id) throw new Error("Saved sorting message is not owned by this bot.");
-  await msg.edit(sortingPayload());
+  const payload=sortingPayload();
+  const desired=payload.embeds[0].toJSON();
+  const current=msg.embeds[0];
+  const currentButtons=msg.components.map(row=>row.toJSON());
+  const desiredButtons=payload.components.map(row=>row.toJSON());
+  const normalize=(value:unknown):string=>JSON.stringify(value,(_key,v)=>v && typeof v==="object" && !Array.isArray(v)?Object.fromEntries(Object.entries(v).filter(([k])=>k!=="id").sort(([a],[b])=>a.localeCompare(b))):v);
+  const unchanged=msg.embeds.length===1 && current?.title===desired.title && current?.description===desired.description && current?.color===desired.color && normalize(currentButtons)===normalize(desiredButtons);
+  if(!onlyIfChanged || !unchanged) await msg.edit(payload);
   if(msg.reactions.cache.size) await msg.reactions.removeAll().catch(e=>console.warn("Could not clear obsolete sorting reactions",e));
   return msg;
 }
