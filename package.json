@@ -2,8 +2,13 @@
   "name": "k03",
   "private": true,
   "type": "module",
+  "packageManager": "bun@1.3.0",
+  "engines": {
+    "bun": ">=1.3.0"
+  },
   "scripts": {
-    "start": "bun run src/index.ts"
+    "start": "bun run src/index.ts",
+    "dev": "bun --watch src/index.ts"
   },
   "dependencies": {
     "discord.js": "^14.22.1"
