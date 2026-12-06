@@ -141,16 +141,20 @@ export async function onHouseButton(i:ButtonInteraction) {
       return;
     }
     const groups=await assign(member,h.name,roles);
-    await i.editReply({embeds:[new EmbedBuilder().setTitle(h.emoji+" Welcome to "+h.name+" House!").setColor(h.color).setDescription("You have officially been sorted into <@&"+roles[h.name]+">.\n\n"+(groups.length?"Channels enabled for your house role:":"No channels have View Channel explicitly enabled for your house role."))],allowedMentions:{parse:[]}});
+    const intro="You have officially been sorted into <@&"+roles[h.name]+">.\n\n"+(groups.length?"You now have access to the following categories and channels:":"No additional channels were unlocked.");
+    const chunks:string[]=[];
+    let chunk=intro;
     for(const group of groups) {
-      const lines=group.split("\n"); const heading=lines.shift()!;
-      let chunk=heading;
-      for(const line of lines) {
-        if(chunk.length+line.length+1>1900) { await i.followUp({content:chunk,flags:MessageFlags.Ephemeral,allowedMentions:{parse:[]}}); chunk=heading; }
-        chunk+="\n"+line;
+      for(const line of group.split("\n")) {
+        if(chunk.length+line.length+2>4000) { chunks.push(chunk); chunk=""; }
+        chunk+=(chunk?"\n":"")+line;
       }
-      await i.followUp({content:chunk,flags:MessageFlags.Ephemeral,allowedMentions:{parse:[]}});
+      chunk+="\n";
     }
+    if(chunk) chunks.push(chunk);
+    await i.editReply({embeds:[new EmbedBuilder().setTitle(h.emoji+" Welcome to "+h.name+" House!").setColor(h.color).setDescription(chunks[0])],allowedMentions:{parse:[]}});
+    for(const extra of chunks.slice(1)) await i.followUp({embeds:[new EmbedBuilder().setColor(h.color).setDescription(extra)],flags:MessageFlags.Ephemeral,allowedMentions:{parse:[]}});
+
   } catch(e) {
     console.error("Sorting button failed",e);
     await i.editReply("Could not complete the sorting request. Please check your current roles or contact staff.").catch(console.error);
