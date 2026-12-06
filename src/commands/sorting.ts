@@ -51,6 +51,7 @@ async function assign(member: GuildMember, name: string, roles: Record<string,st
   const others = Object.values(roles).filter(id=>id!==role.id && member.roles.cache.has(id));
   if (others.length) await member.roles.remove(others);
   save(member.guild.id,member.id,name);
+  member = await member.guild.members.fetch({user:member.id,force:true});
   const groups = new Map<string,string[]>();
   for (const c of channels.values()) {
     if (!c || c.type===ChannelType.GuildCategory || before.has(c.id) || !c.permissionsFor(member)?.has(PermissionFlagsBits.ViewChannel)) continue;
@@ -104,22 +105,22 @@ export async function onHouseReaction(reaction:MessageReaction|PartialMessageRea
     const roles:Record<string,string>=JSON.parse(p.roles);
     const existing=membership(guild.id,user.id);
     const held=houses.filter(h=>member.roles.cache.has(roles[h.name]));
-    const channel=reaction.message.channel;
-    if(!channel.isSendable()) return;
     if(existing || held.length) {
       if(!existing && held.length===1) save(guild.id,user.id,held[0].name);
       const current=existing?.house || held[0]?.name;
-      if(current!==h.name || held.length>1) await channel.send({content:"<@"+user.id+">, your house selection is locked. Open a support ticket to request a transfer.",allowedMentions:{users:[user.id]}});
+      if(current!==h.name || held.length>1) await member.send({content:"Your house selection is locked. Open a support ticket to request a transfer."}).catch(e=>console.warn("Could not DM house selection notice",e));
       return;
     }
     const groups=await assign(member,h.name,roles);
-    await channel.send({content:"<@"+user.id+">",allowedMentions:{users:[user.id]},embeds:[new EmbedBuilder().setTitle(h.emoji+" Welcome to House "+h.name+"!").setColor(h.color).setDescription("You have officially been sorted into <@&"+roles[h.name]+">.\n\n"+(groups.length?"You now have access to the following categories and channels:":"No additional channels were unlocked."))]});
+    try {
+    await member.send({content:"<@"+user.id+">",allowedMentions:{users:[user.id]},embeds:[new EmbedBuilder().setTitle(h.emoji+" Welcome to House "+h.name+"!").setColor(h.color).setDescription("You have officially been sorted into <@&"+roles[h.name]+">.\n\n"+(groups.length?"You now have access to the following categories and channels:":"No additional channels were unlocked."))]});
     for(const group of groups) {
       const lines=group.split("\n"); const heading=lines.shift()!;
       let chunk=heading;
-      for(const line of lines) { if(chunk.length+line.length+1>1900){await channel.send({content:chunk,allowedMentions:{parse:[]}});chunk=heading;} chunk+="\n"+line; }
-      await channel.send({content:chunk,allowedMentions:{parse:[]}});
+      for(const line of lines) { if(chunk.length+line.length+1>1900){await member.send({content:chunk,allowedMentions:{parse:[]}});chunk=heading;} chunk+="\n"+line; }
+      await member.send({content:chunk,allowedMentions:{parse:[]}});
     }
+    } catch(e) { console.warn("Could not DM house confirmation",e); }
   } finally { locks.delete(key); }
 }
 export async function restoreHouse(member:GuildMember) {
