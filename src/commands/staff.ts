@@ -139,7 +139,7 @@ function ticketControls(closed=false,claimed=false){
 
 await db`CREATE TABLE IF NOT EXISTS staff_migrations (id TEXT PRIMARY KEY)`;
 await db.begin(async tx=>{
- const [run]=await tx`INSERT INTO staff_migrations (id) VALUES ('reset-all-applications-20261206') ON CONFLICT DO NOTHING RETURNING id`;
+ const [run]=await tx`INSERT INTO staff_migrations (id) VALUES ('reset-all-applications-20261206-second-test') ON CONFLICT DO NOTHING RETURNING id`;
  if(!run)return;
  await tx`DELETE FROM staff_applications`;
  await tx`DELETE FROM staff_sessions`;
