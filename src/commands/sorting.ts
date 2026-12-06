@@ -11,6 +11,7 @@ const houses = [
 const db = new Database(Bun.env.SORTING_DB_PATH || "sorting.sqlite", { create: true });
 db.run("CREATE TABLE IF NOT EXISTS sorting (guild TEXT PRIMARY KEY, channel TEXT NOT NULL, message TEXT NOT NULL, roles TEXT NOT NULL)");
 db.run("DROP TABLE IF EXISTS membership");
+db.run("CREATE TABLE IF NOT EXISTS sorting_deployments (guild TEXT PRIMARY KEY, deployment TEXT NOT NULL)");
 type Panel = { channel: string; message: string; roles: string };
 const panel = (guild: string) => db.query<Panel, [string]>("SELECT channel,message,roles FROM sorting WHERE guild=?").get(guild);
 const locks = new Set<string>();
@@ -32,6 +33,15 @@ const description = [
 function sortingPayload() {
   const row=new ActionRowBuilder<ButtonBuilder>().addComponents(...houses.map(h=>new ButtonBuilder().setCustomId("sorting:"+h.name).setLabel("House "+h.name).setEmoji(h.emoji).setStyle(ButtonStyle.Secondary)));
   return {embeds:[new EmbedBuilder().setTitle("✦ The Sorting Ceremony").setDescription(description).setColor(0x7564a5)],components:[row]};
+}
+const deployments = db.query("SELECT deployment FROM sorting_deployments WHERE guild=?");
+export async function refreshSortingOnDeployment(guild:Guild) {
+  const id=Bun.env.RAILWAY_DEPLOYMENT_ID;
+  if(!id || !panel(guild.id)) return;
+  const previous=deployments.get(guild.id) as {deployment:string}|null;
+  if(previous?.deployment===id) return;
+  await refreshSortingPanel(guild);
+  db.run("INSERT OR REPLACE INTO sorting_deployments VALUES (?,?)",[guild.id,id]);
 }
 export async function refreshSortingPanel(guild:Guild):Promise<Message|null> {
   const p=panel(guild.id);
