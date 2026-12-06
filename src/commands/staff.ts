@@ -1,0 +1,151 @@
+import { SQL } from "bun";
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, EmbedBuilder, MessageFlags, ModalBuilder, PermissionFlagsBits as P, SlashCommandBuilder, StringSelectMenuBuilder, TextInputBuilder, TextInputStyle, type Interaction, type Guild } from "discord.js";
+import { environment } from "../config/environment";
+
+const db = new SQL(Bun.env.DATABASE_URL!);
+const reviewId = "1579028332446748743";
+const roles = [
+  {name:"Head Prefect", slots:1, description:"Oversee moderators and handle escalated situations.", questions:["Weekly availability","Leadership and moderation experience","How would you handle staff misconduct?","How would you manage the moderation team?"]},
+  {name:"Prefect", slots:3, description:"Enforce rules, moderate discussions and resolve disputes.", questions:["Weekly availability","Motivation and moderation experience","How would you handle fandom disputes?","How would you handle repeated rule violations?"]},
+  {name:"Head of House", slots:4, description:"Represent your house and coordinate activities and competitions.", questions:["Current house and weekly availability","Leadership experience","What house activities would you organize?","How would you encourage inactive members?"]},
+  {name:"Gamekeeper", slots:2, description:"Plan and host K-pop games, quizzes and events.", questions:["Weekly availability","Hosting experience and K-pop knowledge","What games or events would you organize?","How would you handle disruptive participants?"]},
+  {name:"Keeper", slots:2, description:"Share verified K-pop news, releases and comeback updates.", questions:["Weekly availability","Which artists and generations do you follow?","Which news sources do you use?","How would you verify rumors and reports?"]},
+  {name:"Apprentice", slots:3, description:"Learn staff responsibilities under supervision.", questions:["Weekly availability","Why do you want to join staff?","Preferred department and relevant skills","How do you respond to feedback?"]}
+];
+const zones = ["-12","-11","-10","-09:30","-09","-08","-07","-06","-05","-04","-03:30","-03","-02","-01","+00","+01","+02","+03","+03:30","+04","+04:30","+05","+05:30","+05:45","+06","+06:30","+07","+08","+08:45","+09","+09:30","+10","+10:30","+11","+12","+12:45","+13","+14"];
+const reviewers = ["Headmaster","Deputy Headmaster","High Council","Head Prefect"];
+await db`CREATE TABLE IF NOT EXISTS staff_panels (guild TEXT PRIMARY KEY, channel TEXT NOT NULL, message TEXT NOT NULL)`;
+await db`CREATE TABLE IF NOT EXISTS staff_applications (id TEXT PRIMARY KEY, guild TEXT NOT NULL, applicant TEXT NOT NULL, position INTEGER NOT NULL, zone TEXT NOT NULL, answers TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', ticket TEXT, review_message TEXT, created_at TIMESTAMPTZ DEFAULT NOW())`;
+const locks = new Set<string>();
+export const staffCommand = new SlashCommandBuilder().setName("staffapp").setDescription("Publish or update staff recruitment").setDefaultMemberPermissions(P.Administrator);
+async function openings(guild:string, position:number) {
+  const result = await db`SELECT COUNT(*)::int AS n FROM staff_applications WHERE guild=${guild} AND position=${position} AND status IN ('accepted','accepting')`;
+  return Math.max(0, roles[position].slots - Number(result[0].n));
+}
+async function payload(guild:string) {
+  const counts = await Promise.all(roles.map((_,n)=>openings(guild,n)));
+  const embed = new EmbedBuilder().setTitle("The K:03 Society | Staff Applications").setDescription("Staff applications are open for the positions listed below. Select a position to complete its application form. Applications are reviewed privately by senior staff.").setColor(0x7564a5);
+  roles.forEach((r,n)=>embed.addFields({name:r.name+" — "+counts[n]+" opening"+(counts[n]===1?"":"s"),value:r.description}));
+  const options = roles.flatMap((r,n)=>counts[n]>0?[{label:r.name,value:String(n)}]:[]);
+  return {embeds:[embed],components:options.length?[new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(new StringSelectMenuBuilder().setCustomId("staff:apply").setPlaceholder("Select a staff position").addOptions(options))]:[]};
+}
+export async function refreshStaffPanel(guild:Guild) {
+  const p=(await db`SELECT * FROM staff_panels WHERE guild=${guild.id}`)[0];
+  if(!p)return;
+  const c=await guild.channels.fetch(p.channel);
+  if(!c?.isTextBased())throw new Error("Recruitment channel missing");
+  const m=await c.messages.fetch(p.message);
+  await m.edit(await payload(guild.id));
+}
+function controls(id:string, status:string, ticket?:string) {
+  return [new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder().setCustomId("staff:accept:"+id).setLabel("Accept").setStyle(ButtonStyle.Success).setDisabled(status!=="pending"),
+    new ButtonBuilder().setCustomId("staff:reject:"+id).setLabel("Reject").setStyle(ButtonStyle.Danger).setDisabled(status!=="pending"),
+    new ButtonBuilder().setCustomId("staff:ticket:"+id).setLabel("Open Ticket").setStyle(ButtonStyle.Secondary).setDisabled(status!=="pending"||!!ticket)
+  )];
+}
+function applicationEmbed(a:any) {
+  const r=roles[a.position];
+  const answers=JSON.parse(a.answers) as string[];
+  return new EmbedBuilder().setTitle(r.name+" application").setDescription("Applicant: <@"+a.applicant+"> ("+a.applicant+")\nApplication ID: "+a.id+"\nTime zone: UTC"+a.zone+"\nStatus: "+a.status+(a.ticket?"\nTicket: <#"+a.ticket+">":"")).setTimestamp(new Date(a.created_at)).addFields(r.questions.map((q,n)=>({name:q,value:answers[n]})));
+}
+async function notify(i:Interaction, user:string, message:string) {
+  try { await (await i.client.users.fetch(user)).send(message); return true; } catch { return false; }
+}
+export async function handleStaff(i:Interaction) {
+  if(!i.inGuild()||i.guildId!==environment.guildId||!i.guild)return;
+  const guild=i.guild;
+  try {
+    if(i.isChatInputCommand()&&i.commandName==="staffapp") {
+      await i.deferReply({flags:MessageFlags.Ephemeral});
+      if(!i.memberPermissions?.has(P.Administrator))throw new Error("Administrator required.");
+      if(!i.channel?.isSendable())throw new Error("Use a text channel.");
+      const p=(await db`SELECT * FROM staff_panels WHERE guild=${guild.id}`)[0];
+      if(p)await refreshStaffPanel(guild);
+      else {const m=await i.channel.send(await payload(guild.id));await db`INSERT INTO staff_panels VALUES (${guild.id},${m.channelId},${m.id})`;}
+      await i.editReply("Recruitment panel published or updated.");return;
+    }
+    if(i.isStringSelectMenu()&&i.customId==="staff:apply") {
+      const p=(await db`SELECT * FROM staff_panels WHERE guild=${guild.id}`)[0];
+      const n=Number(i.values[0]);
+      if(!p||p.message!==i.message.id||!roles[n]||!await openings(guild.id,n))throw new Error("This position is unavailable.");
+      await i.reply({flags:MessageFlags.Ephemeral,content:"Select your current UTC offset.",components:[zones.slice(0,19),zones.slice(19)].map((group,k)=>new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(new StringSelectMenuBuilder().setCustomId("staff:zone:"+n+":"+k).setPlaceholder(k?"UTC+04 to UTC+14":"UTC−12 to UTC+03:30").addOptions(group.map(z=>({label:"UTC"+z,value:z})))))});return;
+    }
+    if(i.isStringSelectMenu()&&i.customId.startsWith("staff:zone:")) {
+      const n=Number(i.customId.split(":")[2]), zone=i.values[0];
+      if(!roles[n]||!zones.includes(zone))throw new Error("Invalid selection.");
+      const modal=new ModalBuilder().setCustomId("staff:form:"+n+":"+zone).setTitle(roles[n].name+" Application");
+      roles[n].questions.forEach((q,k)=>modal.addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(new TextInputBuilder().setCustomId("q"+k).setLabel(q.slice(0,45)).setStyle(TextInputStyle.Paragraph).setRequired(true).setMaxLength(900))));
+      await i.showModal(modal);return;
+    }
+    if(i.isModalSubmit()&&i.customId.startsWith("staff:form:")) {
+      await i.deferReply({flags:MessageFlags.Ephemeral});
+      const parts=i.customId.split(":"),n=Number(parts[2]),zone=parts.slice(3).join(":");
+      if(!roles[n]||!zones.includes(zone)||!await openings(guild.id,n))throw new Error("This position is unavailable.");
+      const key=guild.id+":"+i.user.id;
+      if(locks.has(key))throw new Error("Submission already in progress.");
+      locks.add(key);
+      try {
+        const pending=await db`SELECT id FROM staff_applications WHERE guild=${guild.id} AND applicant=${i.user.id} AND position=${n} AND status IN ('pending','accepted','accepting')`;
+        if(pending.length)throw new Error("You already have an active application for this position.");
+        const c=await guild.channels.fetch(reviewId);
+        if(c?.type!==ChannelType.GuildText||c.permissionsFor(guild.roles.everyone)?.has(P.ViewChannel))throw new Error("Private review channel unavailable.");
+        const id=crypto.randomUUID(), answers=JSON.stringify(roles[n].questions.map((_,k)=>i.fields.getTextInputValue("q"+k)));
+        const [a]=await db`INSERT INTO staff_applications (id,guild,applicant,position,zone,answers) VALUES (${id},${guild.id},${i.user.id},${n},${zone},${answers}) RETURNING *`;
+        let m;
+        try {m=await c.send({embeds:[applicationEmbed(a)],components:controls(id,"pending"),allowedMentions:{parse:[]}});}
+        catch(e){await db`DELETE FROM staff_applications WHERE id=${id}`;throw e;}
+        await db`UPDATE staff_applications SET review_message=${m.id} WHERE id=${id}`;
+        const msg="Your application for **"+roles[n].name+"** has been received by The K:03 Society. Senior staff will contact you if further information is required.";
+        await i.editReply(msg);
+        await notify(i,i.user.id,msg);
+      } finally {locks.delete(key);}
+      return;
+    }
+    if(i.isButton()&&i.customId.startsWith("staff:")) {
+      await i.deferReply({flags:MessageFlags.Ephemeral});
+      const member=await guild.members.fetch(i.user.id);
+      if(i.channelId!==reviewId||!(member.permissions.has(P.Administrator)||member.roles.cache.some(r=>reviewers.includes(r.name))))throw new Error("Senior staff only.");
+      const [,action,id]=i.customId.split(":");
+      const key=guild.id+":review";
+      if(locks.has(key))throw new Error("Another review is in progress. Try again.");
+      locks.add(key);
+      try {
+        const [a]=await db`SELECT * FROM staff_applications WHERE id=${id} AND guild=${guild.id}`;
+        if(!a||a.review_message!==i.message.id||a.status!=="pending")throw new Error("Application is no longer pending.");
+        const r=roles[a.position];
+        let dm=true;
+        if(action==="accept") {
+          if(!await openings(guild.id,a.position))throw new Error("No openings remain.");
+          const target=await guild.members.fetch(a.applicant);
+          const role=(await guild.roles.fetch()).find(x=>x.name===r.name);
+          if(!role?.editable||role.permissions.has(P.Administrator))throw new Error("Staff role is not assignable.");
+          await db`UPDATE staff_applications SET status='accepting' WHERE id=${id}`;
+          try {await target.roles.add(role,"Approved staff application");}catch(e){await db`UPDATE staff_applications SET status='pending' WHERE id=${id}`;throw e;}
+          await db`UPDATE staff_applications SET status='accepted' WHERE id=${id}`;
+          dm=await notify(i,a.applicant,"Your application for **"+r.name+"** has been accepted.");
+          await refreshStaffPanel(guild).catch(console.error);
+        } else if(action==="reject") {
+          await db`UPDATE staff_applications SET status='rejected' WHERE id=${id}`;
+          dm=await notify(i,a.applicant,"Your application for **"+r.name+"** was not accepted. Thank you for applying.");
+        } else if(action==="ticket") {
+          if(a.ticket)throw new Error("Ticket already exists.");
+          await guild.members.fetch(a.applicant);
+          const staff=(await guild.roles.fetch()).filter(x=>reviewers.includes(x.name));
+          const allow=[P.ViewChannel,P.SendMessages,P.ReadMessageHistory];
+          const c=await guild.channels.create({name:"application-"+id.slice(0,8),type:ChannelType.GuildText,parent:i.channel?.type===ChannelType.GuildText?i.channel.parentId:undefined,permissionOverwrites:[{id:guild.id,deny:[P.ViewChannel]},{id:a.applicant,allow},{id:guild.client.user.id,allow:[...allow,P.ManageChannels]},...staff.map(x=>({id:x.id,allow}))]});
+          await db`UPDATE staff_applications SET ticket=${c.id} WHERE id=${id}`;
+          await c.send({content:"Application discussion for <@"+a.applicant+">.",embeds:[applicationEmbed(a)],allowedMentions:{users:[a.applicant]}});
+          dm=await notify(i,a.applicant,"Senior staff opened an application ticket: <#"+c.id+">");
+        } else throw new Error("Unknown action.");
+        const [updated]=await db`SELECT * FROM staff_applications WHERE id=${id}`;
+        await i.message.edit({embeds:[applicationEmbed(updated)],components:controls(id,updated.status,updated.ticket)});
+        await i.editReply("Review action completed."+(dm?"":" Applicant DM could not be delivered."));
+      } finally {locks.delete(key);}
+    }
+  } catch(e) {
+    console.error("Staff application error",e);
+    const msg=e instanceof Error?e.message:"Application action failed.";
+    if(i.isRepliable()) {if(i.deferred||i.replied)await i.editReply(msg).catch(console.error);else await i.reply({content:msg,flags:MessageFlags.Ephemeral}).catch(console.error);}
+  }
+}
