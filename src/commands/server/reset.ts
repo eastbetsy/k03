@@ -1,3 +1,4 @@
+import { environment } from "../../config/environment";
 import { type ChatInputCommandInteraction, ChannelType, MessageFlags, GuildFeature, ButtonBuilder, ButtonStyle, ActionRowBuilder } from "discord.js";
 import { serverConfig } from "../../config/server";
 import { permissions } from "../../config/permissions";
@@ -5,7 +6,7 @@ const settings = serverConfig.reset;
 let busy = false;
 export async function reset(i: ChatInputCommandInteraction) {
   const g = i.guild;
-  if (!g || i.user.id !== g.ownerId) {
+  if (!g || g.id !== environment.guildId || i.user.id !== g.ownerId) {
     await i.reply({content:"Server owner only.",flags:MessageFlags.Ephemeral}); return;
   }
   if (busy) { await i.reply({content:"A reset is already pending.",flags:MessageFlags.Ephemeral}); return; }
