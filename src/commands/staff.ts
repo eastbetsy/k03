@@ -19,18 +19,18 @@ await db`CREATE TABLE IF NOT EXISTS staff_panels (guild TEXT PRIMARY KEY, channe
 await db`CREATE TABLE IF NOT EXISTS staff_applications (id TEXT PRIMARY KEY, guild TEXT NOT NULL, applicant TEXT NOT NULL, position INTEGER NOT NULL, zone TEXT NOT NULL, answers TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', ticket TEXT, review_message TEXT, created_at TIMESTAMPTZ DEFAULT NOW())`;
 await db`ALTER TABLE staff_applications ADD COLUMN IF NOT EXISTS house TEXT`;
 const houseNames = ["SM","YG","JYP","HYBE"];
-async function keeperHouse(guild:Guild,user:string) {
+async function applicantHouse(guild:Guild,user:string) {
   const [p]=await db`SELECT roles FROM sorting WHERE guild=${guild.id}`;
   if(!p)throw new Error("House sorting must be configured first.");
   const mapping=JSON.parse(p.roles);
   const member=await guild.members.fetch({user,force:true});
   const held=houseNames.filter(h=>member.roles.cache.has(mapping[h]));
-  if(held.length!==1)throw new Error("You must belong to exactly one house to apply as Keeper.");
+  if(held.length!==1)throw new Error("You must belong to exactly one house to apply for a house position.");
   return held[0];
 }
-async function houseOpenings(guild:string,house:string) {
-  const [r]=await db`SELECT COUNT(*)::int AS n FROM staff_applications WHERE guild=${guild} AND position=4 AND house=${house} AND status IN ('accepted','accepting')`;
-  return Math.max(0,3-Number(r.n));
+async function houseOpenings(guild:string,house:string,position:number) {
+  const [r]=await db`SELECT COUNT(*)::int AS n FROM staff_applications WHERE guild=${guild} AND position=${position} AND house=${house} AND status IN ('accepted','accepting')`;
+  return Math.max(0,(position===2?1:3)-Number(r.n));
 }
 const locks = new Set<string>();
 export const staffCommand = new SlashCommandBuilder().setName("staffapp").setDescription("Publish or update staff recruitment").setDefaultMemberPermissions(P.Administrator);
@@ -41,8 +41,9 @@ async function openings(guild:string, position:number) {
 async function payload(guild:string) {
   const counts = await Promise.all(roles.map((_,n)=>openings(guild,n)));
   const embed = new EmbedBuilder().setTitle("✦ The K:03 Society | Staff Recruitment").setDescription("**Staff applications are now open!**\n\nExplore the available positions below and select a role to begin your application. All submissions are reviewed privately by senior staff.\n\nApproved applicants begin as **Apprentices**.").setColor(0x7564a5);
-  const houseCounts=await Promise.all(houseNames.map(h=>houseOpenings(guild,h)));
-  roles.forEach((r,n)=>n!==5&&embed.addFields({name:roleEmojis[n]+" "+r.name+" — "+counts[n]+" opening"+(counts[n]===1?"":"s"),value:r.description+(n===4?"\n"+houseNames.map((h,k)=>["🩷","🖤","💚","💜"][k]+" **"+h+"**: "+houseCounts[k]).join("  •  "):"")}));
+  const houseCounts=await Promise.all(houseNames.map(h=>houseOpenings(guild,h,4)));
+  const headCounts=await Promise.all(houseNames.map(h=>houseOpenings(guild,h,2)));
+  roles.forEach((r,n)=>n!==5&&embed.addFields({name:roleEmojis[n]+" "+r.name+" — "+counts[n]+" opening"+(counts[n]===1?"":"s"),value:r.description+((n===4||n===2)?"\n"+houseNames.map((h,k)=>["🩷","🖤","💚","💜"][k]+" **"+h+"**: "+(n===2?headCounts[k]:houseCounts[k])).join("  •  "):"")}));
   const options = roles.flatMap((r,n)=>counts[n]>0?[{label:r.name,value:String(n),emoji:roleEmojis[n]}]:[]);
   return {embeds:[embed],components:options.length?[new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(new StringSelectMenuBuilder().setCustomId("staff:apply").setPlaceholder("Select a staff position").addOptions(options))]:[]};
 }
@@ -103,8 +104,8 @@ export async function handleStaff(i:Interaction) {
       if(locks.has(key))throw new Error("Submission already in progress.");
       locks.add(key);
       try {
-        const house=n===4?await keeperHouse(guild,i.user.id):null;
-        if(house&&!await houseOpenings(guild.id,house))throw new Error("No Keeper openings remain in your house.");
+        const house=(n===4||n===2)?await applicantHouse(guild,i.user.id):null;
+        if(house&&!await houseOpenings(guild.id,house,n))throw new Error("No openings remain for this position in your house.");
         const pending=await db`SELECT id FROM staff_applications WHERE guild=${guild.id} AND applicant=${i.user.id} AND position=${n} AND status IN ('pending','accepted','accepting')`;
         if(pending.length)throw new Error("You already have an active application for this position.");
         const c=await guild.channels.fetch(reviewId);
@@ -136,10 +137,10 @@ export async function handleStaff(i:Interaction) {
         let dm=true;
         if(action==="accept") {
           if(!await openings(guild.id,a.position))throw new Error("No openings remain.");
-          if(a.position===4) {
-            const house=await keeperHouse(guild,a.applicant);
+          if(a.position===4||a.position===2) {
+            const house=await applicantHouse(guild,a.applicant);
             if(a.house&&a.house!==house)throw new Error("Applicant changed houses; submit a new application.");
-            if(!await houseOpenings(guild.id,house))throw new Error("No Keeper openings remain in this house.");
+            if(!await houseOpenings(guild.id,house,a.position))throw new Error("No openings remain for this position in this house.");
             await db`UPDATE staff_applications SET house=${house} WHERE id=${id}`;
           }
           const target=await guild.members.fetch(a.applicant);
