@@ -24,6 +24,10 @@ function zoneMenu(session:string,region:string,page:number) {
   rows.push(new ActionRowBuilder<ButtonBuilder>().addComponents(new ButtonBuilder().setCustomId("staff:page:"+session+":"+region+":"+Math.max(0,page-1)).setLabel("Previous").setStyle(ButtonStyle.Secondary).setDisabled(page===0),new ButtonBuilder().setCustomId("staff:page:"+session+":"+region+":"+(page+1)).setLabel("Next").setStyle(ButtonStyle.Secondary).setDisabled((page+1)*25>=list.length)));
   return rows;
 }
+function applicationIntro(position:number,expires:Date) {
+  const role=roles[position];
+  return "**"+role.name+" Application**\n\nThank you for your interest in joining The K:03 Society staff team. "+role.description+" Please answer each question thoughtfully and honestly. Approved applicants begin as Apprentices.\n\n**Application Questions**\n"+role.questions.map((q,k)=>(k+1)+". "+q).join("\n")+"\n\nSelect your geographical region and time zone to begin. Your application expires <t:"+Math.floor(expires.getTime()/1000)+":R>.";
+}
 function cancelMenu(session:string) {
   return new ActionRowBuilder<ButtonBuilder>().addComponents(new ButtonBuilder().setCustomId("staff:cancel:"+session).setLabel("Cancel Application").setStyle(ButtonStyle.Danger));
 }
@@ -70,8 +74,12 @@ export async function refreshOpenApplications(guild:Guild) {
       }
       if(!m||!matches(m)){console.warn("Open application DM not found",s.id);continue;}
       await db`UPDATE staff_sessions SET dm_message=${m.id} WHERE id=${s.id}`;
-      if(m.components.some(row=>"components" in row&&row.components.some(component=>"customId" in component&&component.customId==="staff:cancel:"+s.id)))continue;
-      await m.edit({content:"**"+roles[Number(s.position)].name+" Application**\nSelect your geographical region and time zone. This application expires <t:"+Math.floor(new Date(s.expires).getTime()/1000)+":R>.",components:[regionMenu(s.id),cancelMenu(s.id)]});
+      const content=applicationIntro(Number(s.position),new Date(s.expires));
+      if(m.components.some(row=>"components" in row&&row.components.some(component=>"customId" in component&&component.customId==="staff:cancel:"+s.id))){
+        if(m.content!==content)await m.edit({content});
+        continue;
+      }
+      await m.edit({content,components:[regionMenu(s.id),cancelMenu(s.id)]});
     }catch(e){console.error("Open application DM refresh failed",s.id,e);}
   }
 }
@@ -134,9 +142,9 @@ export async function handleStaff(i:Interaction) {
       await i.deferReply({flags:MessageFlags.Ephemeral});
       const session=crypto.randomUUID();
       await db`DELETE FROM staff_sessions WHERE expires<=NOW()`;
-      await db`INSERT INTO staff_sessions (id,applicant,position,expires) VALUES (${session},${i.user.id},${n},NOW()+INTERVAL '1 hour')`;
+      const [created]=await db`INSERT INTO staff_sessions (id,applicant,position,expires) VALUES (${session},${i.user.id},${n},NOW()+INTERVAL '1 hour') RETURNING expires`;
       const applicant=await guild.members.fetch({user:i.user.id,force:true});
-      try { const dmMessage=await applicant.send({content:"**"+roles[n].name+" Application**\nSelect your geographical region and time zone. This application expires in one hour.",components:[regionMenu(session),cancelMenu(session)]}); await db`UPDATE staff_sessions SET dm_message=${dmMessage.id} WHERE id=${session}`; } catch(e) {
+      try { const dmMessage=await applicant.send({content:applicationIntro(n,new Date(created.expires)),components:[regionMenu(session),cancelMenu(session)]}); await db`UPDATE staff_sessions SET dm_message=${dmMessage.id} WHERE id=${session}`; } catch(e) {
         await db`DELETE FROM staff_sessions WHERE id=${session}`;
         console.error("Application DM delivery failed",e);
         const code=Number((e as {code?:number})?.code);
