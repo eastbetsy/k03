@@ -88,6 +88,7 @@ export async function handleApplicationMessage(m:Message) {
  const [s]=await db`SELECT * FROM staff_sessions WHERE applicant=${m.author.id} AND expires>NOW() ORDER BY expires DESC LIMIT 1`;
  if(!s)return;
  const draft=s.draft?JSON.parse(s.draft):{zone:"",answers:[]};
+ const wasEditing=Number.isInteger(draft.editQuestion);
  const questions=roles[s.position].questions;
  if(Number.isInteger(draft.editQuestion)){
  const step=draft.editQuestion, answer=m.content.trim();
@@ -117,7 +118,7 @@ export async function handleApplicationMessage(m:Message) {
  const completed=JSON.parse(saved.draft);
  if(!completed.zone||completed.answers.length!==questions.length)return;
  const previous=saved.dm_message?await m.channel.messages.fetch({message:saved.dm_message,force:true}).catch(()=>null):null;
- if(previous?.embeds.some(e=>e.title===roles[s.position].name+" | Application Review")&&previous.components.some(row=>"components" in row&&row.components.some(component=>"customId" in component&&component.customId==="staff:submit:"+s.id))){
+ if(!wasEditing&&previous?.embeds.some(e=>e.title===roles[s.position].name+" | Application Review")&&previous.components.some(row=>"components" in row&&row.components.some(component=>"customId" in component&&component.customId==="staff:submit:"+s.id))){
    await m.reply("Your application review is already available. Use the buttons on that message.");return;
  }
  const review=await m.reply({embeds:[new EmbedBuilder().setTitle(roles[s.position].name+" | Application Review").setColor(0x7564a5).setDescription("Review your answers before submitting. Nothing is sent to staff until you confirm.").addFields({name:"1. Time zone",value:completed.zone},...questions.map((q,k)=>({name:(k+2)+". "+q,value:completed.answers[k]}))).setFooter({text:"Submit to confirm • Edit to revise • Revoke to withdraw"})],components:[reviewMenu(s.id),cancelMenu(s.id,true)],allowedMentions:{parse:[],repliedUser:false}});
@@ -247,9 +248,9 @@ export async function handleStaff(i:Interaction) {
       const step=Number(i.values[0]),draft=JSON.parse(s.draft);
       if(!Number.isInteger(step)||step<0||step>roles[s.position].questions.length||draft.answers.length!==roles[s.position].questions.length)throw new StaffError("Invalid question selection.");
       draft.editQuestion=step;
+      const [saved]=await db`UPDATE staff_sessions SET draft=${JSON.stringify(draft)} WHERE id=${session} AND applicant=${i.user.id} AND expires>NOW() RETURNING id`;
+      if(!saved)throw new StaffError("This application session is no longer active.");
       await i.reply({content:"Type your replacement answer below.",embeds:[questionEmbed(s.position,step)],components:[cancelMenu(session)]});
-      const next=await i.fetchReply();
-      await db`UPDATE staff_sessions SET draft=${JSON.stringify(draft)},dm_message=${next.id} WHERE id=${session}`;
       }finally{locks.delete(key);}
       return;
     }
