@@ -12,6 +12,7 @@ const db = new Database(Bun.env.SORTING_DB_PATH || "sorting.sqlite", { create: t
 db.run("CREATE TABLE IF NOT EXISTS sorting (guild TEXT PRIMARY KEY, channel TEXT NOT NULL, message TEXT NOT NULL, roles TEXT NOT NULL)");
 db.run("DROP TABLE IF EXISTS membership");
 db.run("DROP TABLE IF EXISTS sorting_deployments");
+db.run("CREATE TABLE IF NOT EXISTS sorting_versions (guild TEXT PRIMARY KEY, version TEXT NOT NULL)");
 type Panel = { channel: string; message: string; roles: string };
 const panel = (guild: string) => db.query<Panel, [string]>("SELECT channel,message,roles FROM sorting WHERE guild=?").get(guild);
 const locks = new Set<string>();
@@ -36,23 +37,24 @@ function sortingPayload() {
 }
 export async function refreshSortingOnDeployment(guild:Guild) {
   if(!Bun.env.RAILWAY_DEPLOYMENT_ID || !panel(guild.id)) return;
-  await refreshSortingPanel(guild, true);
+  const hash=new Bun.CryptoHasher("sha256");
+  for(const path of ["./sorting.ts","../events/interaction.ts","../events/ready.ts","../index.ts"]) {
+    hash.update(await Bun.file(new URL(path,import.meta.url)).text());
+  }
+  const version=hash.digest("hex");
+  const previous=db.query<{version:string},[string]>("SELECT version FROM sorting_versions WHERE guild=?").get(guild.id);
+  if(previous?.version===version) return;
+  await refreshSortingPanel(guild);
+  db.run("INSERT OR REPLACE INTO sorting_versions VALUES (?,?)",[guild.id,version]);
 }
-export async function refreshSortingPanel(guild:Guild, onlyIfChanged=false):Promise<Message|null> {
+export async function refreshSortingPanel(guild:Guild):Promise<Message|null> {
   const p=panel(guild.id);
   if(!p) { console.warn("No saved sorting panel; configure persistent storage and run setup."); return null; }
   const channel=await guild.channels.fetch(p.channel);
   if(!channel?.isTextBased()) throw new Error("Saved sorting channel is unavailable.");
   const msg=await channel.messages.fetch(p.message);
   if(msg.author.id!==guild.client.user.id) throw new Error("Saved sorting message is not owned by this bot.");
-  const payload=sortingPayload();
-  const desired=payload.embeds[0].toJSON();
-  const current=msg.embeds[0];
-  const currentButtons=msg.components.map(row=>row.toJSON());
-  const desiredButtons=payload.components.map(row=>row.toJSON());
-  const normalize=(value:unknown):string=>JSON.stringify(value,(_key,v)=>v && typeof v==="object" && !Array.isArray(v)?Object.fromEntries(Object.entries(v).filter(([k])=>k!=="id").sort(([a],[b])=>a.localeCompare(b))):v);
-  const unchanged=msg.embeds.length===1 && current?.title===desired.title && current?.description===desired.description && current?.color===desired.color && normalize(currentButtons)===normalize(desiredButtons);
-  if(!onlyIfChanged || !unchanged) await msg.edit(payload);
+  await msg.edit(sortingPayload());
   if(msg.reactions.cache.size) await msg.reactions.removeAll().catch(e=>console.warn("Could not clear obsolete sorting reactions",e));
   return msg;
 }
