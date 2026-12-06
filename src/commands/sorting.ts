@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { ChannelType, EmbedBuilder, PermissionFlagsBits, SlashCommandBuilder, type ChatInputCommandInteraction, type GuildMember, type MessageReaction, type PartialMessageReaction, type User, type PartialUser } from "discord.js";
+import { ChannelType, EmbedBuilder, PermissionFlagsBits, SlashCommandBuilder, type ChatInputCommandInteraction, type GuildMember, ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags, type ButtonInteraction } from "discord.js";
 import { environment } from "../config/environment";
 
 const houses = [
@@ -26,7 +26,7 @@ const description = [
 "### Unsure which house to join?",
 "Visit <#1579003358390386802> to explore the groups, idols, soloists, and artists affiliated with each entertainment company. Use the directory as a reference to determine which house best represents your interests.",
 "### Before You Choose",
-"- You may only belong to one house at a time.\n- You will represent your house in competitions, games, community events, and house point activities.\n- Your allegiance does not restrict which artists you can support or discuss within the community.\n- Your house assignment is permanent. Should you wish to transfer to another house, you must open a support ticket for staff approval.\n- Removing your reaction will not revoke your house membership."
+"- You may only belong to one house at a time.\n- You will represent your house in competitions, games, community events, and house point activities.\n- Your allegiance does not restrict which artists you can support or discuss within the community.\n- Your house assignment is permanent. Should you wish to transfer to another house, you must open a support ticket for staff approval."
 ].join("\n\n");
 
 export const sortingCommand = new SlashCommandBuilder().setName("sorting").setDescription("Manage the sorting ceremony").setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
@@ -72,13 +72,13 @@ export async function handleSorting(i:ChatInputCommandInteraction) {
       if(new Set(Object.values(roles)).size!==4) throw new Error("Choose four distinct roles.");
       const old=panel(i.guildId);
       if(old && JSON.stringify(JSON.parse(old.roles))!==JSON.stringify(roles)) throw new Error("Existing house role mapping cannot be changed by setup.");
-      const msg=await i.channel.send({embeds:[new EmbedBuilder().setTitle("✦ The Sorting Ceremony").setDescription(description).setColor(0x7564a5)]});
-      try { for(const h of houses) await msg.react(h.emoji); } catch(e) { await msg.delete().catch(()=>{}); throw e; }
+      const row=new ActionRowBuilder<ButtonBuilder>().addComponents(...houses.map(h=>new ButtonBuilder().setCustomId("sorting:"+h.name).setLabel("House "+h.name).setEmoji(h.emoji).setStyle(ButtonStyle.Secondary)));
+      const msg=await i.channel.send({embeds:[new EmbedBuilder().setTitle("✦ The Sorting Ceremony").setDescription(description).setColor(0x7564a5)],components:[row]});
       db.run("INSERT OR REPLACE INTO sorting VALUES (?,?,?,?)",[i.guildId,i.channelId,msg.id,JSON.stringify(roles)]);
       await i.editReply("Sorting ceremony published. Only the latest panel accepts selections.");
     } else {
       const p=panel(i.guildId); if(!p) throw new Error("Set up sorting first.");
-      const member=await i.guild!.members.fetch(i.options.getUser("member",true).id);
+      const member=await i.guild!.members.fetch({user:i.options.getUser("member",true).id,force:true});
       const name=i.options.getString("house",true);
       const key=i.guildId+":"+member.id;
       if(locks.has(key)) throw new Error("A house assignment is already in progress.");
@@ -88,45 +88,40 @@ export async function handleSorting(i:ChatInputCommandInteraction) {
     }
   } catch(e) { console.error(e); await i.editReply("Sorting failed: "+(e instanceof Error?e.message:String(e))); }
 }
-export async function onHouseReaction(reaction:MessageReaction|PartialMessageReaction,user:User|PartialUser) {
-  if(user.bot) return;
+export async function onHouseButton(i:ButtonInteraction) {
+  if(!i.customId.startsWith("sorting:")) return;
+  await i.deferReply({flags:MessageFlags.Ephemeral});
+  const guild=i.guild;
   const p=panel(environment.guildId);
-  if(!p) { console.warn("Sorting panel not configured; run /sorting setup and check persistent database storage."); return; }
-  if(p.message!==reaction.message.id || p.channel!==reaction.message.channelId) return;
-  if(reaction.partial) reaction=await reaction.fetch();
-  const message=reaction.message.partial ? await reaction.message.fetch() : reaction.message;
-  const guild=message.guild ?? await message.client.guilds.fetch(environment.guildId);
-  if(guild.id!==environment.guildId) return;
-  const h=houses.find(h=>h.emoji===reaction.emoji.name); if(!h) return;
-  const key=guild.id+":"+user.id; if(locks.has(key)) return;
+  const h=houses.find(h=>i.customId==="sorting:"+h.name);
+  if(!guild || guild.id!==environment.guildId || !p || p.message!==i.message.id || p.channel!==i.channelId || !h) {
+    await i.editReply("This sorting ceremony is inactive. Please use the latest ceremony or contact staff.");
+    return;
+  }
+  const key=guild.id+":"+i.user.id;
+  if(locks.has(key)) { await i.editReply("Your house assignment is already in progress."); return; }
   locks.add(key);
   try {
-    const member=await guild.members.fetch({user:user.id,force:true});
-    if(member.user.bot) return;
+    const member=await guild.members.fetch({user:i.user.id,force:true});
     const roles:Record<string,string>=JSON.parse(p.roles);
     const held=houses.filter(h=>member.roles.cache.has(roles[h.name]));
     if(held.length) {
-      const current=held[0]?.name;
-      if(current!==h.name || held.length>1) await member.send({content:"Your house selection is locked. Open a support ticket to request a transfer."}).catch(e=>console.warn("Could not DM house selection notice",e));
+      await i.editReply(held.length===1 && held[0].name===h.name ? "You already belong to House "+h.name+"." : "Your house selection is locked. Open a support ticket to request a transfer.");
       return;
     }
     const groups=await assign(member,h.name,roles);
-    let delivered=false;
-    try {
-    await member.send({content:"<@"+user.id+">",allowedMentions:{users:[user.id]},embeds:[new EmbedBuilder().setTitle(h.emoji+" Welcome to House "+h.name+"!").setColor(h.color).setDescription("You have officially been sorted into <@&"+roles[h.name]+">.\n\n"+(groups.length?"You now have access to the following categories and channels:":"No additional channels were unlocked."))]});
+    await i.editReply({embeds:[new EmbedBuilder().setTitle(h.emoji+" Welcome to House "+h.name+"!").setColor(h.color).setDescription("You have officially been sorted into <@&"+roles[h.name]+">.\n\n"+(groups.length?"You now have access to the following categories and channels:":"No additional channels were unlocked."))],allowedMentions:{parse:[]}});
     for(const group of groups) {
       const lines=group.split("\n"); const heading=lines.shift()!;
       let chunk=heading;
-      for(const line of lines) { if(chunk.length+line.length+1>1900){await member.send({content:chunk,allowedMentions:{parse:[]}});chunk=heading;} chunk+="\n"+line; }
-      await member.send({content:chunk,allowedMentions:{parse:[]}});
+      for(const line of lines) {
+        if(chunk.length+line.length+1>1900) { await i.followUp({content:chunk,flags:MessageFlags.Ephemeral,allowedMentions:{parse:[]}}); chunk=heading; }
+        chunk+="\n"+line;
+      }
+      await i.followUp({content:chunk,flags:MessageFlags.Ephemeral,allowedMentions:{parse:[]}});
     }
-      delivered=true;
-    } catch(e) { console.warn("Could not DM house confirmation",e); }
-    const channel=message.channel;
-    if(channel.isSendable()) await channel.send({content:"<@"+user.id+">, "+(delivered?"your house assignment is complete. Your confirmation has been sent via DM.":"your house assignment is complete, but I could not deliver the full confirmation via DM. Please check your DM settings."),allowedMentions:{users:[user.id]}}).catch(e=>console.warn("Could not post DM delivery status",e));
   } catch(e) {
-    console.error("Sorting reaction failed",e);
-    const channel=message.channel;
-    if(channel.isSendable()) await channel.send({content:"<@"+user.id+">, I could not complete the sorting request. Please contact staff.",allowedMentions:{users:[user.id]}}).catch(console.error);
+    console.error("Sorting button failed",e);
+    await i.editReply("Could not complete the sorting request. Please check your current roles or contact staff.").catch(console.error);
   } finally { locks.delete(key); }
 }
