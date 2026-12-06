@@ -1,4 +1,4 @@
-import { staffCommand, refreshStaffPanel } from "../commands/staff";
+import { staffCommand, refreshStaffPanel, refreshOpenApplications } from "../commands/staff";
 import { type Client } from "discord.js";
 import { environment } from "../config/environment";
 import { sortingCommand, refreshSortingOnDeployment } from "../commands/sorting";
@@ -99,6 +99,7 @@ export async function onReady(client: Client<true>) {
   await guild.commands.set([sortingCommand.toJSON(), staffCommand.toJSON()]);
   await refreshSortingOnDeployment(guild).catch(e=>console.error("Sorting panel refresh failed",e));
   await createStaffRoles(guild).catch(e=>console.error("Staff role setup failed",e));
+  await refreshOpenApplications(guild).catch(e=>console.error("Open application refresh failed",e));
   await refreshStaffPanel(guild).catch(e=>console.error("Staff panel refresh failed",e));
   await publishRules(guild).catch(e=>console.error("Rules publication failed",e));
   console.log("Sorting command registered in " + guild.name);
