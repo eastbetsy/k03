@@ -129,6 +129,14 @@ export async function handleApplicationMessage(m:Message) {
 class StaffError extends Error {}
 const locks = new Set<string>();
 await db`CREATE TABLE IF NOT EXISTS staff_restart_limits (applicant TEXT PRIMARY KEY, next_start TIMESTAMPTZ NOT NULL)`;
+await db`CREATE TABLE IF NOT EXISTS staff_tickets (channel TEXT PRIMARY KEY, guild TEXT NOT NULL, applicant TEXT NOT NULL, application TEXT NOT NULL, claimed_by TEXT, closed BOOLEAN NOT NULL DEFAULT FALSE)`;
+function ticketControls(closed=false,claimed=false){
+ return [new ActionRowBuilder<ButtonBuilder>().addComponents(
+ new ButtonBuilder().setCustomId("staff:ticketmanage:"+(claimed?"unclaim":"claim")).setLabel(claimed?"Unclaim":"Claim").setStyle(ButtonStyle.Primary).setDisabled(closed),
+ new ButtonBuilder().setCustomId("staff:ticketmanage:"+(closed?"reopen":"close")).setLabel(closed?"Reopen":"Close").setStyle(closed?ButtonStyle.Success:ButtonStyle.Secondary),
+ new ButtonBuilder().setCustomId("staff:ticketmanage:delete").setLabel("Delete").setStyle(ButtonStyle.Danger).setDisabled(!closed))];
+}
+
 await db`CREATE TABLE IF NOT EXISTS staff_migrations (id TEXT PRIMARY KEY)`;
 await db.begin(async tx=>{
  const [run]=await tx`INSERT INTO staff_migrations (id) VALUES ('reset-all-applications-20261206') ON CONFLICT DO NOTHING RETURNING id`;
@@ -305,6 +313,56 @@ export async function handleStaff(i:Interaction) {
       } finally {locks.delete(key);}
       return;
     }
+    if(i.isButton()&&i.customId.startsWith("staff:ticketmanage:")){
+      if(!i.inGuild()||i.channel?.type!==ChannelType.GuildText)throw new StaffError("Use this in an application ticket.");
+      await i.deferReply({flags:MessageFlags.Ephemeral});
+      const channel=i.channel, member=await guild.members.fetch(i.user.id);
+      const senior=member.permissions.has(P.Administrator)||member.roles.cache.some(r=>reviewers.includes(r.name));
+      const key=guild.id+":ticket:"+channel.id;
+      if(locks.has(key))throw new StaffError("Another ticket action is in progress.");
+      locks.add(key);
+      try{
+      let [t]=await db`SELECT * FROM staff_tickets WHERE channel=${channel.id} AND guild=${guild.id}`;
+      if(!t)throw new StaffError("This ticket is not registered.");
+      const action=i.customId.split(":")[2];
+      if(!senior&&!(action==="close"&&t.applicant===i.user.id))throw new StaffError("Senior staff only.");
+      let message="";
+      if(action==="claim"){
+        if(t.closed||t.claimed_by)throw new StaffError("This ticket is closed or already claimed.");
+        await db`UPDATE staff_tickets SET claimed_by=${i.user.id} WHERE channel=${channel.id}`;
+        message="Ticket claimed by <@"+i.user.id+">.";
+      }else if(action==="unclaim"){
+        if(t.closed||!t.claimed_by)throw new StaffError("This ticket is not claimed.");
+        if(t.claimed_by!==i.user.id&&!member.permissions.has(P.Administrator))throw new StaffError("Only the assigned staff member or an administrator can unclaim this ticket.");
+        await db`UPDATE staff_tickets SET claimed_by=NULL WHERE channel=${channel.id}`;
+        message="Ticket unclaimed.";
+      }else if(action==="close"){
+        if(t.closed)throw new StaffError("This ticket is already closed.");
+        await channel.permissionOverwrites.edit(t.applicant,{SendMessages:false});
+        await db`UPDATE staff_tickets SET closed=TRUE WHERE channel=${channel.id}`;
+        message="Ticket closed by <@"+i.user.id+">.";
+      }else if(action==="reopen"){
+        if(!t.closed)throw new StaffError("This ticket is already open.");
+        await channel.permissionOverwrites.edit(t.applicant,{ViewChannel:true,SendMessages:true,ReadMessageHistory:true});
+        await db`UPDATE staff_tickets SET closed=FALSE WHERE channel=${channel.id}`;
+        message="Ticket reopened by <@"+i.user.id+">.";
+      }else if(action==="delete"){
+        if(!t.closed)throw new StaffError("Close the ticket before deleting it.");
+        await i.editReply({content:"Permanently delete this ticket and its messages?",components:[new ActionRowBuilder<ButtonBuilder>().addComponents(new ButtonBuilder().setCustomId("staff:ticketmanage:confirmdelete").setLabel("Confirm Delete").setStyle(ButtonStyle.Danger))]});return;
+      }else if(action==="confirmdelete"){
+        if(!t.closed)throw new StaffError("Close the ticket before deleting it.");
+        await i.editReply("Deleting ticket.");
+        await channel.delete("Staff application ticket deleted by "+i.user.id);
+        await db`DELETE FROM staff_tickets WHERE channel=${channel.id}`;
+        await db`UPDATE staff_applications SET ticket=NULL WHERE ticket=${channel.id}`;
+        return;
+      }else throw new StaffError("Unknown ticket action.");
+      [t]=await db`SELECT * FROM staff_tickets WHERE channel=${channel.id}`;
+      await channel.send({content:message,components:ticketControls(t.closed,!!t.claimed_by),allowedMentions:{parse:[]}});
+      await i.editReply("Ticket updated.");
+      }finally{locks.delete(key);}
+      return;
+    }
     if(i.isButton()&&i.customId.startsWith("staff:")) {
       await i.deferReply({flags:MessageFlags.Ephemeral});
       if(!i.inGuild())throw new StaffError("Review actions must be used in the server.");
@@ -346,7 +404,8 @@ export async function handleStaff(i:Interaction) {
           const allow=[P.ViewChannel,P.SendMessages,P.ReadMessageHistory];
           const c=await guild.channels.create({name:"application-"+id.slice(0,8),type:ChannelType.GuildText,parent:i.channel?.type===ChannelType.GuildText?i.channel.parentId:undefined,permissionOverwrites:[{id:guild.id,deny:[P.ViewChannel]},{id:a.applicant,allow},{id:guild.client.user.id,allow:[...allow,P.ManageChannels]},...staff.map(x=>({id:x.id,allow}))]});
           await db`UPDATE staff_applications SET ticket=${c.id} WHERE id=${id}`;
-          await c.send({content:"Application discussion for <@"+a.applicant+">.",embeds:[applicationEmbed(a)],allowedMentions:{users:[a.applicant]}});
+          await db`INSERT INTO staff_tickets (channel,guild,applicant,application) VALUES (${c.id},${guild.id},${a.applicant},${id})`;
+          await c.send({content:"Application discussion for <@"+a.applicant+">.",embeds:[applicationEmbed(a)],components:ticketControls(),allowedMentions:{users:[a.applicant]}});
           dm=await notify(i,a.applicant,"Senior staff opened an application ticket: <#"+c.id+">");
         } else throw new StaffError("Unknown action.");
         const [updated]=await db`SELECT * FROM staff_applications WHERE id=${id}`;
