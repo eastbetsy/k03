@@ -92,7 +92,8 @@ export async function handleStaff(i:Interaction) {
       const session=crypto.randomUUID();
       await db`DELETE FROM staff_sessions WHERE expires<=NOW()`;
       await db`INSERT INTO staff_sessions VALUES (${session},${i.user.id},${n},NOW()+INTERVAL '1 hour')`;
-      await i.user.send({content:"**"+roles[n].name+" Application**\nSelect your current UTC offset. This application expires in one hour.",components:[zones.slice(0,19),zones.slice(19)].map((group,k)=>new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(new StringSelectMenuBuilder().setCustomId("staff:zone:"+session+":"+k).setPlaceholder(k?"UTC+04 to UTC+14":"UTC−12 to UTC+03:30").addOptions(group.map(z=>({label:"UTC"+z,value:z})))))});await i.editReply("Your application has been sent to your DMs.");return;
+      const applicant=await guild.members.fetch({user:i.user.id,force:true});
+      await applicant.send({content:"**"+roles[n].name+" Application**\nSelect your current UTC offset. This application expires in one hour.",components:[zones.slice(0,19),zones.slice(19)].map((group,k)=>new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(new StringSelectMenuBuilder().setCustomId("staff:zone:"+session+":"+k).setPlaceholder(k?"UTC+04 to UTC+14":"UTC−12 to UTC+03:30").addOptions(group.map(z=>({label:"UTC"+z,value:z})))))});await i.editReply("Your application has been sent to your DMs.");return;
     }
     if(i.isStringSelectMenu()&&i.customId.startsWith("staff:zone:")) {
       const session=i.customId.split(":")[2], zone=i.values[0];
