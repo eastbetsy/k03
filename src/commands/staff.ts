@@ -25,8 +25,8 @@ function questionPrompt(position:number,step:number) {
  const questions=roles[position].questions;
  return step===0?"**Question 1 of "+(questions.length+1)+" — Time zone**\nEnter your IANA time zone (Region/City), e.g. America/New_York or Asia/Seoul.":"**Question "+(step+1)+" of "+(questions.length+1)+"**\n"+questions[step-1];
 }
-function cancelMenu(session:string) {
-  return new ActionRowBuilder<ButtonBuilder>().addComponents(new ButtonBuilder().setCustomId("staff:cancel:"+session).setLabel("Cancel Application").setStyle(ButtonStyle.Danger));
+function cancelMenu(session:string,review=false) {
+  return new ActionRowBuilder<ButtonBuilder>().addComponents(new ButtonBuilder().setCustomId("staff:cancel:"+session).setLabel(review?"Revoke Application":"Cancel Application").setStyle(ButtonStyle.Danger));
 }
 
 const reviewers = ["Headmaster","Deputy Headmaster","High Council","Head Prefect"];
@@ -108,8 +108,8 @@ export async function handleApplicationMessage(m:Message) {
    await m.reply({content:questionPrompt(s.position,draft.answers.length+1),allowedMentions:{parse:[],repliedUser:false}});
    return;
  }
- await original.edit({content:"**Review your "+roles[s.position].name+" application**",embeds:[new EmbedBuilder().setDescription("Time zone: "+draft.zone+" — "+zoneName(draft.zone)).addFields(questions.map((q,k)=>({name:q,value:draft.answers[k]})))],components:[reviewMenu(s.id),cancelMenu(s.id)],allowedMentions:{parse:[]}});
- await m.reply("All questions are complete. Review your answers in the application message above, then submit or edit them.");
+ await original.edit({content:"Please confirm your application below.",embeds:[new EmbedBuilder().setTitle(roles[s.position].name+" | Application Review").setColor(0x7564a5).setDescription("Review your answers before submitting. Nothing is sent to staff until you confirm.").addFields({name:"1. Time zone",value:draft.zone+" — "+zoneName(draft.zone)},...questions.map((q,k)=>({name:(k+2)+". "+q,value:draft.answers[k]}))).setFooter({text:"Submit to confirm • Edit to revise • Revoke to withdraw"})],components:[reviewMenu(s.id),cancelMenu(s.id,true)],allowedMentions:{parse:[]}});
+ await m.reply("All questions are complete. Review your application above, then submit, edit or revoke it.");
  }finally{locks.delete(key);}
 }
 class StaffError extends Error {}
