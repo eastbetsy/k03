@@ -1,5 +1,5 @@
 import { SQL } from "bun";
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, EmbedBuilder, MessageFlags, ModalBuilder, PermissionFlagsBits as P, SlashCommandBuilder, StringSelectMenuBuilder, TextInputBuilder, TextInputStyle, type Interaction, type Guild } from "discord.js";
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, EmbedBuilder, MessageFlags, ModalBuilder, PermissionFlagsBits as P, SlashCommandBuilder, StringSelectMenuBuilder, TextInputBuilder, TextInputStyle, type Interaction, type Guild, type Message } from "discord.js";
 import { environment } from "../config/environment";
 
 const db = new SQL(Bun.env.DATABASE_URL!);
@@ -19,14 +19,12 @@ function zoneName(z:string) {
 }
 function applicationIntro(position:number,expires:Date) {
   const role=roles[position];
-  return "**"+role.name+" Application**\n\nThank you for your interest in joining The K:03 Society staff team. "+role.description+" Please answer each question thoughtfully and honestly. Approved applicants begin as Apprentices.\n\n**Application Questions**\n"+role.questions.map((q,k)=>(k+1)+". "+q).join("\n")+"\n\nEnter your time zone in IANA format (Region/City), for example America/New_York, Europe/London or Asia/Seoul. Click Start Application to complete the form. Your application expires <t:"+Math.floor(expires.getTime()/1000)+":R>.";
+  return "**"+role.name+" Application**\n\nThank you for your interest in joining The K:03 Society staff team. "+role.description+" Please answer each question thoughtfully and honestly. Approved applicants begin as Apprentices.\n\n**Application Questions**\n"+role.questions.map((q,k)=>(k+1)+". "+q).join("\n")+"\n\nSend your answers directly in this DM using this template:\n```\nTime zone: America/New_York\n1. \n2. \n3. \n4. \n```\nUse your own IANA time zone (Region/City). Your application expires <t:"+Math.floor(expires.getTime()/1000)+":R>.";
 }
 function cancelMenu(session:string) {
   return new ActionRowBuilder<ButtonBuilder>().addComponents(new ButtonBuilder().setCustomId("staff:cancel:"+session).setLabel("Cancel Application").setStyle(ButtonStyle.Danger));
 }
-function startMenu(session:string) {
-  return new ActionRowBuilder<ButtonBuilder>().addComponents(new ButtonBuilder().setCustomId("staff:start:"+session).setLabel("Start Application").setStyle(ButtonStyle.Primary));
-}
+
 const reviewers = ["Headmaster","Deputy Headmaster","High Council","Head Prefect"];
 await db`CREATE TABLE IF NOT EXISTS staff_panels (guild TEXT PRIMARY KEY, channel TEXT NOT NULL, message TEXT NOT NULL)`;
 await db`CREATE TABLE IF NOT EXISTS staff_applications (id TEXT PRIMARY KEY, guild TEXT NOT NULL, applicant TEXT NOT NULL, position INTEGER NOT NULL, zone TEXT NOT NULL, answers TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', ticket TEXT, review_message TEXT, created_at TIMESTAMPTZ DEFAULT NOW())`;
@@ -68,13 +66,37 @@ export async function refreshOpenApplications(guild:Guild) {
       if(!m||!matches(m)){console.warn("Open application DM not found",s.id);continue;}
       await db`UPDATE staff_sessions SET dm_message=${m.id} WHERE id=${s.id}`;
       const content=applicationIntro(Number(s.position),new Date(s.expires));
-      if(m.components.some(row=>"components" in row&&row.components.some(component=>"customId" in component&&component.customId==="staff:start:"+s.id))){
-        if(m.content!==content)await m.edit({content});
+      if(m.components.some(row=>"components" in row&&row.components.some(component=>"customId" in component&&component.customId==="staff:cancel:"+s.id))){
+        if(!s.draft && m.content!==content)await m.edit({content,components:[cancelMenu(s.id)]});
         continue;
       }
-      await m.edit({content,components:[startMenu(s.id),cancelMenu(s.id)]});
+      await m.edit({content,components:[cancelMenu(s.id)]});
     }catch(e){console.error("Open application DM refresh failed",s.id,e);}
   }
+}
+await db`ALTER TABLE staff_sessions ADD COLUMN IF NOT EXISTS draft TEXT`;
+function reviewMenu(id:string) {
+ return new ActionRowBuilder<ButtonBuilder>().addComponents(new ButtonBuilder().setCustomId("staff:submit:"+id).setLabel("Submit Application").setStyle(ButtonStyle.Success),new ButtonBuilder().setCustomId("staff:edit:"+id).setLabel("Edit Answers").setStyle(ButtonStyle.Secondary));
+}
+export async function handleApplicationMessage(m:Message) {
+ if(m.author.bot||m.inGuild())return;
+ const sessions=await db`SELECT * FROM staff_sessions WHERE applicant=${m.author.id} AND expires>NOW() ORDER BY expires DESC`;
+ if(!sessions.length)return;
+ const s=sessions[0];
+ const match=m.content.match(/^Time zone:\s*([^\n]+)\n\s*1\.\s*([\s\S]+?)\n\s*2\.\s*([\s\S]+?)\n\s*3\.\s*([\s\S]+?)\n\s*4\.\s*([\s\S]+)$/i);
+ if(!match){await m.reply("Use the numbered answer template in your application DM.");return;}
+ const zone=match[1].trim(),answers=match.slice(2).map(x=>x.trim());
+ try{if(!zone.includes("/"))throw Error();new Intl.DateTimeFormat("en",{timeZone:zone});}catch{await m.reply("Enter a valid IANA time zone, such as Asia/Seoul.");return;}
+ if(answers.some(x=>!x||x.length>900)){await m.reply("Each answer must contain 1–900 characters.");return;}
+ const key=environment.guildId+":"+m.author.id;
+ if(locks.has(key))return;
+ locks.add(key);
+ try{
+ const [updated]=await db`UPDATE staff_sessions SET draft=${JSON.stringify({zone,answers})} WHERE id=${s.id} AND expires>NOW() RETURNING id`;
+ if(!updated)return;
+ const original=await m.channel.messages.fetch(s.dm_message);
+ await original.edit({content:"**Review your "+roles[s.position].name+" application**",embeds:[new EmbedBuilder().setDescription("Time zone: "+zone+" — "+zoneName(zone)).addFields(roles[s.position].questions.map((q,k)=>({name:q,value:answers[k]})))],components:[reviewMenu(s.id),cancelMenu(s.id)],allowedMentions:{parse:[]}});
+ }finally{locks.delete(key);}
 }
 class StaffError extends Error {}
 const locks = new Set<string>();
@@ -134,10 +156,10 @@ export async function handleStaff(i:Interaction) {
       if(!p||p.message!==i.message.id||!roles[n]||!await openings(guild.id,n))throw new StaffError("This position is unavailable.");
       await i.deferReply({flags:MessageFlags.Ephemeral});
       const session=crypto.randomUUID();
-      await db`DELETE FROM staff_sessions WHERE expires<=NOW()`;
+      await db`DELETE FROM staff_sessions WHERE expires<=NOW() OR applicant=${i.user.id}`;
       const [created]=await db`INSERT INTO staff_sessions (id,applicant,position,expires) VALUES (${session},${i.user.id},${n},NOW()+INTERVAL '1 hour') RETURNING expires`;
       const applicant=await guild.members.fetch({user:i.user.id,force:true});
-      try { const dmMessage=await applicant.send({content:applicationIntro(n,new Date(created.expires)),components:[startMenu(session),cancelMenu(session)]}); await db`UPDATE staff_sessions SET dm_message=${dmMessage.id} WHERE id=${session}`; } catch(e) {
+      try { const dmMessage=await applicant.send({content:applicationIntro(n,new Date(created.expires)),components:[cancelMenu(session)]}); await db`UPDATE staff_sessions SET dm_message=${dmMessage.id} WHERE id=${session}`; } catch(e) {
         await db`DELETE FROM staff_sessions WHERE id=${session}`;
         console.error("Application DM delivery failed",e);
         const code=Number((e as {code?:number})?.code);
@@ -154,25 +176,23 @@ export async function handleStaff(i:Interaction) {
       try {
         const [s]=await db`DELETE FROM staff_sessions WHERE id=${session} AND applicant=${i.user.id} AND expires>NOW() RETURNING id`;
         if(!s)throw new StaffError("This application session is no longer active.");
-        await i.update({content:"Your application has been cancelled. You can start a new application from the recruitment panel.",components:[]});
+        await i.update({content:"Your application has been cancelled. You can start a new application from the recruitment panel.",components:[],embeds:[]});
       }finally{locks.delete(key);}
       return;
     }
-    if(i.isButton()&&i.customId.startsWith("staff:start:")) {
+    if(i.isButton()&&i.customId.startsWith("staff:edit:")) {
+      const session=i.customId.split(":")[2];
+      const [s]=await db`UPDATE staff_sessions SET draft=NULL WHERE id=${session} AND applicant=${i.user.id} AND expires>NOW() RETURNING *`;
+      if(!s)throw new StaffError("This application session is no longer active.");
+      await i.update({content:applicationIntro(s.position,new Date(s.expires)),embeds:[],components:[cancelMenu(session)]});return;
+    }
+    if(i.isButton()&&i.customId.startsWith("staff:submit:")) {
+      await i.deferUpdate();
       const session=i.customId.split(":")[2];
       const [s]=await db`SELECT * FROM staff_sessions WHERE id=${session} AND applicant=${i.user.id} AND expires>NOW()`;
-      if(!s)throw new StaffError("This application session is no longer active.");
-      const n=Number(s.position);
-      const modal=new ModalBuilder().setCustomId("staff:form:"+session+":iana").setTitle(roles[n].name+" Application");
-      modal.addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(new TextInputBuilder().setCustomId("timezone").setLabel("Time zone (IANA: Region/City)").setPlaceholder("America/New_York").setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(100)));
-      roles[n].questions.forEach((q,k)=>modal.addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(new TextInputBuilder().setCustomId("q"+k).setLabel(q.slice(0,45)).setStyle(TextInputStyle.Paragraph).setRequired(true).setMaxLength(900))));
-      await i.showModal(modal);return;
-    }
-    if(i.isModalSubmit()&&i.customId.startsWith("staff:form:")) {
-      await i.deferReply({flags:MessageFlags.Ephemeral});
-      const parts=i.customId.split(":"),session=parts[2],zone=parts[3]==="iana"?i.fields.getTextInputValue("timezone").trim():zones[Number(parts[3])];
-      const [s]=await db`SELECT * FROM staff_sessions WHERE id=${session} AND applicant=${i.user.id} AND expires>NOW()`;
       if(!s)throw new StaffError("Application expired. Start again from the recruitment panel.");
+      if(!s.draft)throw new StaffError("Send your answers before submitting.");
+      const {zone,answers:submittedAnswers}=JSON.parse(s.draft);
       const n=Number(s.position);
       if(!zone||!zone.includes("/")||!(()=>{try{new Intl.DateTimeFormat("en",{timeZone:zone});return true;}catch{return false;}})())throw new StaffError("Enter a valid IANA time zone, such as America/New_York or Asia/Seoul. Reopen the application to try again.");
       if(!roles[n]||!await openings(guild.id,n))throw new StaffError("This position is unavailable.");
@@ -186,7 +206,7 @@ export async function handleStaff(i:Interaction) {
         if(pending.length)throw new StaffError("You already have an active application for this position.");
         const c=await guild.channels.fetch(reviewId);
         if(c?.type!==ChannelType.GuildText||c.permissionsFor(guild.roles.everyone)?.has(P.ViewChannel))throw new StaffError("Private review channel unavailable.");
-        const id=crypto.randomUUID(), answers=JSON.stringify(roles[n].questions.map((_,k)=>i.fields.getTextInputValue("q"+k)));
+        const id=crypto.randomUUID(), answers=JSON.stringify(submittedAnswers);
         const [a]=await db`INSERT INTO staff_applications (id,guild,applicant,position,zone,answers,house) VALUES (${id},${guild.id},${i.user.id},${n},${zone},${answers},${house}) RETURNING *`;
         let m;
         try {m=await c.send({embeds:[applicationEmbed(a)],components:controls(id,"pending"),allowedMentions:{parse:[]}});}
@@ -194,7 +214,7 @@ export async function handleStaff(i:Interaction) {
         await db`UPDATE staff_applications SET review_message=${m.id} WHERE id=${id}`;
         const msg="**✓ Application Received**\n\nYour application for **"+roles[n].name+"** has been received by The K:03 Society. Senior staff will contact you if further information is required.";
         await db`DELETE FROM staff_sessions WHERE id=${session}`;
-        await i.editReply(msg);
+        await i.editReply({content:msg,embeds:[],components:[]});
       } finally {locks.delete(key);}
       return;
     }
