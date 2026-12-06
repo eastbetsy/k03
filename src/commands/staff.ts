@@ -193,7 +193,7 @@ export async function handleStaff(i:Interaction) {
         }
       }
       const [allowed]=await db`INSERT INTO staff_restart_limits (applicant,next_start) VALUES (${i.user.id},NOW()+INTERVAL '5 minutes') ON CONFLICT (applicant) DO UPDATE SET next_start=EXCLUDED.next_start WHERE staff_restart_limits.next_start<=NOW() RETURNING applicant`;
-      if(!allowed){const [limit]=await db`SELECT next_start FROM staff_restart_limits WHERE applicant=${i.user.id}`;throw new StaffError("Your application is not open. You can start another application <t:"+Math.floor(new Date(limit.next_start).getTime()/1000)+":R>.");}
+      if(!allowed){const [limit]=await db`SELECT next_start FROM staff_restart_limits WHERE applicant=${i.user.id}`;throw new StaffError("You've been rate limited. Please try again <t:"+Math.floor(new Date(limit.next_start).getTime()/1000)+":R>.");}
       const session=crypto.randomUUID();
       await db`DELETE FROM staff_sessions WHERE expires<=NOW() OR applicant=${i.user.id}`;
       const [created]=await db`INSERT INTO staff_sessions (id,applicant,position,expires) VALUES (${session},${i.user.id},${n},NOW()+INTERVAL '1 hour') RETURNING expires`;
