@@ -9,13 +9,28 @@ const roles = [
   {name:"Prefect", slots:3, description:"Enforce rules, moderate discussions and resolve disputes.", questions:["Weekly availability","Motivation and moderation experience","How would you handle fandom disputes?","How would you handle repeated rule violations?"]},
   {name:"Head of House", slots:4, description:"Represent your house and coordinate activities and competitions.", questions:["Current house and weekly availability","Leadership experience","What house activities would you organize?","How would you encourage inactive members?"]},
   {name:"Gamekeeper", slots:2, description:"Plan and host K-pop games, quizzes and events.", questions:["Weekly availability","Hosting experience and K-pop knowledge","What games or events would you organize?","How would you handle disruptive participants?"]},
-  {name:"Keeper", slots:2, description:"Share verified K-pop news, releases and comeback updates.", questions:["Weekly availability","Which artists and generations do you follow?","Which news sources do you use?","How would you verify rumors and reports?"]},
+  {name:"Keeper", slots:12, description:"Share verified K-pop news, releases and comeback updates for your house (3 positions per house).", questions:["Weekly availability","Which artists and generations do you follow?","Which news sources do you use?","How would you verify rumors and reports?"]},
   {name:"Apprentice", slots:3, description:"Learn staff responsibilities under supervision.", questions:["Weekly availability","Why do you want to join staff?","Preferred department and relevant skills","How do you respond to feedback?"]}
 ];
 const zones = ["-12","-11","-10","-09:30","-09","-08","-07","-06","-05","-04","-03:30","-03","-02","-01","+00","+01","+02","+03","+03:30","+04","+04:30","+05","+05:30","+05:45","+06","+06:30","+07","+08","+08:45","+09","+09:30","+10","+10:30","+11","+12","+12:45","+13","+14"];
 const reviewers = ["Headmaster","Deputy Headmaster","High Council","Head Prefect"];
 await db`CREATE TABLE IF NOT EXISTS staff_panels (guild TEXT PRIMARY KEY, channel TEXT NOT NULL, message TEXT NOT NULL)`;
 await db`CREATE TABLE IF NOT EXISTS staff_applications (id TEXT PRIMARY KEY, guild TEXT NOT NULL, applicant TEXT NOT NULL, position INTEGER NOT NULL, zone TEXT NOT NULL, answers TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', ticket TEXT, review_message TEXT, created_at TIMESTAMPTZ DEFAULT NOW())`;
+await db`ALTER TABLE staff_applications ADD COLUMN IF NOT EXISTS house TEXT`;
+const houseNames = ["SM","YG","JYP","HYBE"];
+async function keeperHouse(guild:Guild,user:string) {
+  const [p]=await db`SELECT roles FROM sorting WHERE guild=${guild.id}`;
+  if(!p)throw new Error("House sorting must be configured first.");
+  const mapping=JSON.parse(p.roles);
+  const member=await guild.members.fetch({user,force:true});
+  const held=houseNames.filter(h=>member.roles.cache.has(mapping[h]));
+  if(held.length!==1)throw new Error("You must belong to exactly one house to apply as Keeper.");
+  return held[0];
+}
+async function houseOpenings(guild:string,house:string) {
+  const [r]=await db`SELECT COUNT(*)::int AS n FROM staff_applications WHERE guild=${guild} AND position=4 AND house=${house} AND status IN ('accepted','accepting')`;
+  return Math.max(0,3-Number(r.n));
+}
 const locks = new Set<string>();
 export const staffCommand = new SlashCommandBuilder().setName("staffapp").setDescription("Publish or update staff recruitment").setDefaultMemberPermissions(P.Administrator);
 async function openings(guild:string, position:number) {
@@ -25,7 +40,8 @@ async function openings(guild:string, position:number) {
 async function payload(guild:string) {
   const counts = await Promise.all(roles.map((_,n)=>openings(guild,n)));
   const embed = new EmbedBuilder().setTitle("The K:03 Society | Staff Applications").setDescription("Staff applications are open for the positions listed below. Select a position to complete its application form. Applications are reviewed privately by senior staff.").setColor(0x7564a5);
-  roles.forEach((r,n)=>embed.addFields({name:r.name+" — "+counts[n]+" opening"+(counts[n]===1?"":"s"),value:r.description}));
+  const houseCounts=await Promise.all(houseNames.map(h=>houseOpenings(guild,h)));
+  roles.forEach((r,n)=>embed.addFields({name:r.name+" — "+counts[n]+" opening"+(counts[n]===1?"":"s"),value:r.description+(n===4?"\n"+houseNames.map((h,k)=>h+": "+houseCounts[k]).join(" | "):"")}));
   const options = roles.flatMap((r,n)=>counts[n]>0?[{label:r.name,value:String(n)}]:[]);
   return {embeds:[embed],components:options.length?[new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(new StringSelectMenuBuilder().setCustomId("staff:apply").setPlaceholder("Select a staff position").addOptions(options))]:[]};
 }
@@ -47,7 +63,7 @@ function controls(id:string, status:string, ticket?:string) {
 function applicationEmbed(a:any) {
   const r=roles[a.position];
   const answers=JSON.parse(a.answers) as string[];
-  return new EmbedBuilder().setTitle(r.name+" application").setDescription("Applicant: <@"+a.applicant+"> ("+a.applicant+")\nApplication ID: "+a.id+"\nTime zone: UTC"+a.zone+"\nStatus: "+a.status+(a.ticket?"\nTicket: <#"+a.ticket+">":"")).setTimestamp(new Date(a.created_at)).addFields(r.questions.map((q,n)=>({name:q,value:answers[n]})));
+  return new EmbedBuilder().setTitle(r.name+" application").setDescription("Applicant: <@"+a.applicant+"> ("+a.applicant+")\nApplication ID: "+a.id+"\nTime zone: UTC"+a.zone+(a.house?"\nHouse: "+a.house:"")+"\nStatus: "+a.status+(a.ticket?"\nTicket: <#"+a.ticket+">":"")).setTimestamp(new Date(a.created_at)).addFields(r.questions.map((q,n)=>({name:q,value:answers[n]})));
 }
 async function notify(i:Interaction, user:string, message:string) {
   try { await (await i.client.users.fetch(user)).send(message); return true; } catch { return false; }
@@ -86,12 +102,14 @@ export async function handleStaff(i:Interaction) {
       if(locks.has(key))throw new Error("Submission already in progress.");
       locks.add(key);
       try {
+        const house=n===4?await keeperHouse(guild,i.user.id):null;
+        if(house&&!await houseOpenings(guild.id,house))throw new Error("No Keeper openings remain in your house.");
         const pending=await db`SELECT id FROM staff_applications WHERE guild=${guild.id} AND applicant=${i.user.id} AND position=${n} AND status IN ('pending','accepted','accepting')`;
         if(pending.length)throw new Error("You already have an active application for this position.");
         const c=await guild.channels.fetch(reviewId);
         if(c?.type!==ChannelType.GuildText||c.permissionsFor(guild.roles.everyone)?.has(P.ViewChannel))throw new Error("Private review channel unavailable.");
         const id=crypto.randomUUID(), answers=JSON.stringify(roles[n].questions.map((_,k)=>i.fields.getTextInputValue("q"+k)));
-        const [a]=await db`INSERT INTO staff_applications (id,guild,applicant,position,zone,answers) VALUES (${id},${guild.id},${i.user.id},${n},${zone},${answers}) RETURNING *`;
+        const [a]=await db`INSERT INTO staff_applications (id,guild,applicant,position,zone,answers,house) VALUES (${id},${guild.id},${i.user.id},${n},${zone},${answers},${house}) RETURNING *`;
         let m;
         try {m=await c.send({embeds:[applicationEmbed(a)],components:controls(id,"pending"),allowedMentions:{parse:[]}});}
         catch(e){await db`DELETE FROM staff_applications WHERE id=${id}`;throw e;}
@@ -117,6 +135,12 @@ export async function handleStaff(i:Interaction) {
         let dm=true;
         if(action==="accept") {
           if(!await openings(guild.id,a.position))throw new Error("No openings remain.");
+          if(a.position===4) {
+            const house=await keeperHouse(guild,a.applicant);
+            if(a.house&&a.house!==house)throw new Error("Applicant changed houses; submit a new application.");
+            if(!await houseOpenings(guild.id,house))throw new Error("No Keeper openings remain in this house.");
+            await db`UPDATE staff_applications SET house=${house} WHERE id=${id}`;
+          }
           const target=await guild.members.fetch(a.applicant);
           const role=(await guild.roles.fetch()).find(x=>x.name===r.name);
           if(!role?.editable||role.permissions.has(P.Administrator))throw new Error("Staff role is not assignable.");
