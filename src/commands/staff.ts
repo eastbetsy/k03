@@ -202,8 +202,12 @@ export async function handleStaff(i:Interaction) {
       }
       if(!i.channel?.isSendable())throw new StaffError("Use a text channel.");
       const p=(await db`SELECT * FROM staff_panels WHERE guild=${guild.id}`)[0];
-      if(p)await refreshStaffPanel(guild);
-      else {const m=await i.channel.send(await payload(guild.id));await db`INSERT INTO staff_panels VALUES (${guild.id},${m.channelId},${m.id})`;}
+      let replacePanel=!p;
+      if(p){
+        try { await refreshStaffPanel(guild); }
+        catch(e){ if(![10003,10008].includes(Number((e as {code?:number}).code)))throw e; replacePanel=true; }
+      }
+      if(replacePanel){const m=await i.channel.send(await payload(guild.id));await db`INSERT INTO staff_panels (guild,channel,message) VALUES (${guild.id},${m.channelId},${m.id}) ON CONFLICT (guild) DO UPDATE SET channel=EXCLUDED.channel,message=EXCLUDED.message`;}
       await i.editReply("Recruitment panel published or updated.");return;
     }
     if(i.isStringSelectMenu()&&i.customId==="staff:apply") {
