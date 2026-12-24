@@ -17,7 +17,7 @@ export async function handleBacklog(interaction: ChatInputCommandInteraction) {
     .setDescription("*Movies, idol content & dramas to watch next.*\n\n━━━━━━━━━━━━━━━━━━━━")
     .addFields(categories.map(category => ({
       name: `${category.name}  ·  ${category.titles.length} titles`,
-      value: category.titles.map(title => "›  **" + title + "**").join("\n") + "\n\u200b",
+      value: category.titles.map(title => "›  " + title).join("\n") + "\n\u200b",
       inline: false,
     })))
     .setFooter({ text: `${categories.reduce((total, category) => total + category.titles.length, 0)} titles • 3 categories` });
