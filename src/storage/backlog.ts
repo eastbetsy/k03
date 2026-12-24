@@ -34,6 +34,13 @@ export function database(): Promise<SQL> {
       });
       await db`CREATE UNIQUE INDEX IF NOT EXISTS backlog_suggestions_active_title
         ON backlog_suggestions (guild, category, LOWER(title)) WHERE status IN ('pending','accepted')`;
+      await db`CREATE TABLE IF NOT EXISTS backlog_migrations (id TEXT PRIMARY KEY)`;
+      await db.begin(async tx => {
+        const [run] = await tx`INSERT INTO backlog_migrations (id) VALUES ('clear-test-suggestions-2026-12-24') ON CONFLICT DO NOTHING RETURNING id`;
+        if (!run) return;
+        const removed = await tx`DELETE FROM backlog_suggestions WHERE created_at <= TIMESTAMPTZ '2026-12-25 00:00:00+00' RETURNING id`;
+        console.log("One-time test suggestion cleanup:", removed.length, "records removed");
+      });
       return db;
     })().catch(error => { initialization = undefined; throw error; });
   }
