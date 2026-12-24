@@ -17,4 +17,4 @@ Set `DATABASE_URL` to your PostgreSQL connection URL to enable persistent sugges
 
 - `/backlog` displays up to eight titles per page, with category filtering and navigation buttons.
 - `/config suggestions review_channel:#channel mod_log:#channel` configures both channels (administrators only).
-- `/suggestions backlog` opens a title and category form. Administrators accept or deny in the review channel. Accepted entries appear in the backlog, while denied entries are recorded in the moderation log.
+- `/suggestions backlog` opens private category buttons (Netflix, YouTube Premium, K-Drama or Other), then a title-entry form. Administrators accept or deny in the review channel. Accepted entries appear in the backlog, while denied entries are recorded in the moderation log.
