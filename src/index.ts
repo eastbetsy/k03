@@ -2,7 +2,7 @@ import { Client, GatewayIntentBits, Events } from "discord.js";
 import { environment } from "./config/environment";
 import { onReady } from "./events/ready";
 import { handleBacklog, handleBacklogView } from "./commands/backlog";
-import { handleConfig, handleSuggestions, handleSuggestionForm, handleSuggestionReview } from "./commands/suggestions";
+import { handleConfig, handleSuggestions, handleSuggestionCategory, handleSuggestionForm, handleSuggestionReview } from "./commands/suggestions";
 
 const client = new Client({ intents: [GatewayIntentBits.Guilds] });
 client.once(Events.ClientReady, c => {
@@ -19,7 +19,9 @@ client.on(Events.InteractionCreate, interaction => {
     if (interaction.commandName === "config") void handleConfig(interaction).catch(console.error);
   } else if ((interaction.isButton() || interaction.isStringSelectMenu()) && interaction.customId.startsWith("backlog-view:")) {
     void handleBacklogView(interaction).catch(console.error);
-  } else if (interaction.isModalSubmit() && interaction.customId === "backlog-suggest") {
+  } else if (interaction.isButton() && interaction.customId.startsWith("backlog-category:")) {
+    void handleSuggestionCategory(interaction).catch(console.error);
+  } else if (interaction.isModalSubmit() && interaction.customId.startsWith("backlog-suggest:")) {
     void handleSuggestionForm(interaction).catch(console.error);
   } else if (interaction.isButton() && interaction.customId.startsWith("backlog-review:")) {
     void handleSuggestionReview(interaction).catch(console.error);
