@@ -1,8 +1,11 @@
 import { type Client } from "discord.js";
 import { backlogCommand } from "../commands/backlog";
+import { suggestionsCommand, configCommand } from "../commands/suggestions";
 
 export async function onReady(client: Client<true>) {
-  await client.application.commands.create(backlogCommand.toJSON());
+  for (const command of [backlogCommand, suggestionsCommand, configCommand]) {
+    await client.application.commands.create(command.toJSON());
+  }
   const retired = new Set(["sorting", "staffapp"]);
   const global = await client.application.commands.fetch();
   for (const command of global.values()) {
