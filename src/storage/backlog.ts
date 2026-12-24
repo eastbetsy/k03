@@ -1,6 +1,6 @@
 import { SQL } from "bun";
 
-export type BacklogCategory = "netflix" | "youtube" | "kdrama";
+export type BacklogCategory = "netflix" | "youtube" | "kdrama" | "other";
 export type Suggestion = {
   id: string; guild: string; author_id: string; title: string; category: BacklogCategory;
   status: "pending" | "accepted" | "denied"; review_channel: string; review_message: string | null;
@@ -23,11 +23,15 @@ export function database(): Promise<SQL> {
       )`;
       await db`CREATE TABLE IF NOT EXISTS backlog_suggestions (
         id TEXT PRIMARY KEY, guild TEXT NOT NULL, author_id TEXT NOT NULL, title TEXT NOT NULL,
-        category TEXT NOT NULL CHECK (category IN ('netflix','youtube','kdrama')),
+        category TEXT NOT NULL CHECK (category IN ('netflix','youtube','kdrama','other')),
         status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','accepted','denied')),
         review_channel TEXT NOT NULL, review_message TEXT, moderator TEXT, log_message TEXT,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), decided_at TIMESTAMPTZ
       )`;
+      await db.begin(async tx => {
+        await tx`ALTER TABLE backlog_suggestions DROP CONSTRAINT IF EXISTS backlog_suggestions_category_check`;
+        await tx`ALTER TABLE backlog_suggestions ADD CONSTRAINT backlog_suggestions_category_check CHECK (category IN ('netflix','youtube','kdrama','other'))`;
+      });
       await db`CREATE UNIQUE INDEX IF NOT EXISTS backlog_suggestions_active_title
         ON backlog_suggestions (guild, category, LOWER(title)) WHERE status IN ('pending','accepted')`;
       return db;
