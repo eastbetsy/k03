@@ -9,11 +9,12 @@ export const categories: Array<{ id: BacklogCategory; name: string; titles: stri
   { id: "netflix", name: "🍿  Netflix", titles: ["KPop Demon Hunters", "BLACKPINK: Light Up the Sky"] },
   { id: "youtube", name: "▶️  YouTube Premium", titles: ["BLACKPINK HOUSE", "LE SSERAFIM: The World Is My Oyster", "Red Velvet Level Up", "LE SSERAFIM LENIVERSE"] },
   { id: "kdrama", name: "🎬  K-Drama", titles: ["Doona!", "Castaway Diva"] },
+  { id: "other", name: "📺  Other", titles: [] },
 ];
 
 type Filter = "all" | BacklogCategory;
 const pageSize = 8;
-const filters: Filter[] = ["all", "netflix", "youtube", "kdrama"];
+const filters: Filter[] = ["all", "netflix", "youtube", "kdrama", "other"];
 
 async function view(guildId: string | null, owner: string, filter: Filter, requestedPage: number) {
   let approved: Awaited<ReturnType<typeof approvedTitles>> = [];
@@ -61,7 +62,7 @@ async function view(guildId: string | null, owner: string, filter: Filter, reque
     .setPlaceholder("Choose a category")
     .addOptions([
       { label: "All categories", value: "all", description: total + " titles", default: filter === "all" },
-      ...groups.map(group => ({ label: group.id === "netflix" ? "Netflix" : group.id === "youtube" ? "YouTube Premium" : "K-Drama", value: group.id, description: group.titles.length + " titles", default: filter === group.id })),
+      ...groups.map(group => ({ label: group.id === "netflix" ? "Netflix" : group.id === "youtube" ? "YouTube Premium" : group.id === "kdrama" ? "K-Drama" : "Other", value: group.id, description: group.titles.length + " titles", default: filter === group.id })),
     ]);
   const nav = new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder().setCustomId(`backlog-view:page:${owner}:${filter}:${Math.max(0, page - 1)}:prev`).setLabel("Previous").setStyle(ButtonStyle.Secondary).setDisabled(page === 0),
