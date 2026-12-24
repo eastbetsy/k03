@@ -1,7 +1,8 @@
 import { Client, GatewayIntentBits, Events } from "discord.js";
 import { environment } from "./config/environment";
 import { onReady } from "./events/ready";
-import { handleBacklog } from "./commands/backlog";
+import { handleBacklog, handleBacklogView } from "./commands/backlog";
+import { handleConfig, handleSuggestions, handleSuggestionForm, handleSuggestionReview } from "./commands/suggestions";
 
 const client = new Client({ intents: [GatewayIntentBits.Guilds] });
 client.once(Events.ClientReady, c => {
@@ -12,8 +13,16 @@ client.once(Events.ClientReady, c => {
   });
 });
 client.on(Events.InteractionCreate, interaction => {
-  if (interaction.isChatInputCommand() && interaction.commandName === "backlog") {
-    void handleBacklog(interaction).catch(console.error);
+  if (interaction.isChatInputCommand()) {
+    if (interaction.commandName === "backlog") void handleBacklog(interaction).catch(console.error);
+    if (interaction.commandName === "suggestions") void handleSuggestions(interaction).catch(console.error);
+    if (interaction.commandName === "config") void handleConfig(interaction).catch(console.error);
+  } else if ((interaction.isButton() || interaction.isStringSelectMenu()) && interaction.customId.startsWith("backlog-view:")) {
+    void handleBacklogView(interaction).catch(console.error);
+  } else if (interaction.isModalSubmit() && interaction.customId === "backlog-suggest") {
+    void handleSuggestionForm(interaction).catch(console.error);
+  } else if (interaction.isButton() && interaction.customId.startsWith("backlog-review:")) {
+    void handleSuggestionReview(interaction).catch(console.error);
   }
 });
 await client.login(environment.token);
