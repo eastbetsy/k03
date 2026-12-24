@@ -11,4 +11,4 @@ bun install
 bun run start
 ```
 
-No database is currently required. To allow other servers to install the bot, enable Public Bot and Guild Install in the Discord Developer Portal. No server-specific roles, channels, rules, or features are configured.
+No database is currently required. Keep Public Bot disabled in the Discord Developer Portal. Future slash commands should be registered globally, not against a hardcoded guild ID. No server-specific roles, channels, rules, or features are configured.
