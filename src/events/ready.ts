@@ -1,17 +1,20 @@
 import { type Client } from "discord.js";
-import { sortingCommand } from "../commands/sorting";
 
 export async function onReady(client: Client<true>) {
-  await client.application.commands.set([sortingCommand.toJSON()]);
+  const retired = new Set(["sorting", "staffapp"]);
+  const global = await client.application.commands.fetch();
+  for (const command of global.values()) {
+    if (retired.has(command.name)) await command.delete();
+  }
   for (const guild of client.guilds.cache.values()) {
     try {
       const commands = await guild.commands.fetch();
       for (const command of commands.values()) {
-        if (command.name === "staffapp" || command.name === "sorting") await command.delete();
+        if (retired.has(command.name)) await command.delete();
       }
     } catch (error) {
-      console.error("Legacy guild command cleanup failed", guild.id, error);
+      console.error("Legacy command cleanup failed", guild.id, error);
     }
   }
-  console.log("Global sorting command registered for " + client.user.tag);
+  console.log("Ready as " + client.user.tag);
 }
