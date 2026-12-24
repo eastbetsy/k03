@@ -43,7 +43,8 @@ function categoryFor(raw: string): BacklogCategory | undefined {
   const value = raw.trim().toLowerCase().replace(/[\s-]+/g, "");
   if (value === "netflix") return "netflix";
   if (["youtube", "youtubepremium", "yt", "ytpremium"].includes(value)) return "youtube";
-  if (["kdrama", "korean drama".replace(" ", "")].includes(value)) return "kdrama";
+  if (["kdrama", "koreandrama"].includes(value)) return "kdrama";
+  if (value === "other") return "other";
 }
 
 function suggestionEmbed(s: Suggestion, status: Suggestion["status"] = s.status, moderator?: string) {
@@ -80,13 +81,25 @@ export async function handleConfig(i: ChatInputCommandInteraction) {
 export async function handleSuggestions(i: ChatInputCommandInteraction) {
   try {
     if (!i.guildId) throw new UserError("Use this command in a server.");
-    const modal = new ModalBuilder().setCustomId("backlog-suggest").setTitle("Suggest a Movie or Show")
-      .addComponents(
-        new ActionRowBuilder<TextInputBuilder>().addComponents(
-          new TextInputBuilder().setCustomId("title").setLabel("Movie or show title").setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(150)),
-        new ActionRowBuilder<TextInputBuilder>().addComponents(
-          new TextInputBuilder().setCustomId("category").setLabel("Category").setPlaceholder("Netflix, YouTube Premium or K-Drama").setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(40)),
-      );
+    const labels = { netflix: "Netflix", youtube: "YouTube Premium", kdrama: "K-Drama", other: "Other" };
+    const buttons = new ActionRowBuilder<ButtonBuilder>().addComponents(
+      categories.map(category => new ButtonBuilder()
+        .setCustomId("backlog-category:" + i.user.id + ":" + category.id)
+        .setLabel(labels[category.id]).setStyle(ButtonStyle.Secondary)),
+    );
+    await i.reply({ content: "**Suggest a movie or show**\nChoose a category below.", components: [buttons], flags: MessageFlags.Ephemeral });
+  } catch (error) { await fail(i, error); }
+}
+
+export async function handleSuggestionCategory(i: ButtonInteraction) {
+  try {
+    const [, owner, rawCategory] = i.customId.split(":");
+    const category = categoryFor(rawCategory ?? "");
+    if (!i.guildId || i.user.id !== owner || !category) throw new UserError("This category selection is not available to you.");
+    const modal = new ModalBuilder().setCustomId("backlog-suggest:" + category).setTitle("Suggest a Movie or Show")
+      .addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(
+        new TextInputBuilder().setCustomId("title").setLabel("Movie or show title").setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(150),
+      ));
     await i.showModal(modal);
   } catch (error) { await fail(i, error); }
 }
@@ -96,8 +109,8 @@ export async function handleSuggestionForm(i: ModalSubmitInteraction) {
     if (!i.guild) throw new UserError("Use this form in a server.");
     await i.deferReply({ flags: MessageFlags.Ephemeral });
     const title = i.fields.getTextInputValue("title").trim().replace(/\s+/g, " ");
-    const category = categoryFor(i.fields.getTextInputValue("category"));
-    if (!title || title.length > 150 || !category) throw new UserError("Enter a title and one of these categories: Netflix, YouTube Premium or K-Drama.");
+    const category = categoryFor(i.customId.split(":")[1] ?? "");
+    if (!title || title.length > 150 || !category) throw new UserError("Enter a valid title and select a category.");
     if (categories.find(c => c.id === category)!.titles.some(t => t.toLowerCase() === title.toLowerCase())) throw new UserError("That title is already on the backlog.");
     const config = await getSuggestionConfig(i.guild.id);
     if (!config) throw new UserError("Suggestions have not been configured. Ask an administrator to run /config suggestions.");
