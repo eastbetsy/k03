@@ -1,6 +1,6 @@
 import { SQL } from "bun";
 import { ChannelType, EmbedBuilder, PermissionFlagsBits, SlashCommandBuilder, type ChatInputCommandInteraction, type GuildMember, ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags, type ButtonInteraction, type Guild, type Message } from "discord.js";
-import { environment } from "../config/environment";
+
 
 const houses = [
   { name: "SM", emoji: "🩷", color: 0xff8db5 },
@@ -25,8 +25,6 @@ const description = [
 "🖤 **YG House**\nFor supporters of artists under YG Entertainment.",
 "💚 **JYP House**\nFor supporters of artists under JYP Entertainment.",
 "💜 **HYBE House**\nFor supporters of artists across HYBE and its subsidiary labels.",
-"### Unsure which house to join?",
-"Visit <#1579003358390386802> to explore the groups, idols, soloists, and artists affiliated with each entertainment company. Use the directory as a reference to determine which house best represents your interests.",
 "### Before You Choose",
 "- You may only belong to one house at a time.\n- You will represent your house in competitions, games, community events, and house point activities.\n- Your allegiance does not restrict which artists you can support or discuss within the community.\n- Your house assignment is permanent. Should you wish to transfer to another house, you must open a support ticket for staff approval."
 ].join("\n\n");
@@ -89,7 +87,7 @@ async function assign(member: GuildMember, name: string, roles: Record<string,st
   return [...groups].map(([label,items])=>"**"+label+"**\n"+items.join("\n"));
 }
 export async function handleSorting(i:ChatInputCommandInteraction) {
-  if (!i.inGuild() || i.guildId!==environment.guildId || !i.memberPermissions?.has(PermissionFlagsBits.Administrator)) return;
+  if (!i.inGuild() || !i.memberPermissions?.has(PermissionFlagsBits.Administrator)) return;
   await i.deferReply({flags:64});
   try {
     if (i.options.getSubcommand()==="setup") {
@@ -123,9 +121,9 @@ export async function onHouseButton(i:ButtonInteraction) {
   if(!i.customId.startsWith("sorting:")) return;
   await i.deferReply({flags:MessageFlags.Ephemeral});
   const guild=i.guild;
-  const p=await panel(environment.guildId);
+  const p=guild?await panel(guild.id):undefined;
   const h=houses.find(h=>i.customId==="sorting:"+h.name);
-  if(!guild || guild.id!==environment.guildId || !p || p.message!==i.message.id || p.channel!==i.channelId || !h) {
+  if(!guild || !p || p.message!==i.message.id || p.channel!==i.channelId || !h) {
     await i.editReply("This sorting ceremony is inactive. Please use the latest ceremony or contact staff.");
     return;
   }
