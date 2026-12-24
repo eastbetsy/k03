@@ -1,9 +1,9 @@
 import { SQL } from "bun";
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, EmbedBuilder, MessageFlags, ModalBuilder, PermissionFlagsBits as P, SlashCommandBuilder, StringSelectMenuBuilder, TextInputBuilder, TextInputStyle, type Interaction, type Guild, type Message } from "discord.js";
-import { environment } from "../config/environment";
+
 
 const db = new SQL(Bun.env.DATABASE_URL!);
-const reviewId = "1579028332446748743";
+await db`CREATE TABLE IF NOT EXISTS staff_config (guild TEXT PRIMARY KEY, review_channel TEXT NOT NULL, reviewer_role TEXT NOT NULL, apprentice_role TEXT NOT NULL)`;
 const roles = [
   {name:"Head Prefect", slots:1, description:"Oversee moderators and handle escalated situations.", questions:["Weekly availability","Leadership and moderation experience","How would you handle staff misconduct?","How would you manage the moderation team?"]},
   {name:"Prefect", slots:3, description:"Enforce rules, moderate discussions and resolve disputes.", questions:["Weekly availability","Motivation and moderation experience","How would you handle fandom disputes?","How would you handle repeated rule violations?"]},
@@ -20,19 +20,19 @@ function zoneName(z:string) {
 }
 function applicationIntro(position:number,expires:Date) {
   const role=roles[position];
-  return "**"+role.name+" Application**\n\nThank you for your interest in joining The K:03 Society staff team. "+role.description+" Please answer each question thoughtfully and honestly. Approved applicants begin as Apprentices.\n\n**Application Questions**\n"+role.questions.map((q,k)=>(k+1)+". "+q).join("\n")+"\n\nReply to each question directly in this DM, one at a time. Your application expires <t:"+Math.floor(expires.getTime()/1000)+":R>.\n\n";
+  return "**"+role.name+" Application**\n\nThank you for your interest in joining the staff team. "+role.description+" Please answer each question thoughtfully and honestly. Approved applicants begin as Apprentices.\n\n**Application Questions**\n"+role.questions.map((q,k)=>(k+1)+". "+q).join("\n")+"\n\nReply to each question directly in this DM, one at a time. Your application expires <t:"+Math.floor(expires.getTime()/1000)+":R>.\n\n";
 }
 function questionEmbed(position:number,step:number) {
  const role=roles[position], total=role.questions.length+1;
  return new EmbedBuilder().setTitle(role.name+" Application").setColor(0x7564a5)
  .setDescription("*Question "+(step+1)+" of "+total+"*\n\n**"+(step===0?"What is your time zone?**\n(e.g. EST, GMT, KST)":role.questions[step-1]+"**")+"\n\nReply directly to this message with your answer.\n\n`"+"■".repeat(step+1)+"□".repeat(total-step-1)+"` "+Math.round((step+1)/total*100)+"% progress")
- .setFooter({text:"The K:03 Society • Staff Recruitment"});
+ .setFooter({text:"Staff Recruitment"});
 }
 function cancelMenu(session:string,review=false) {
   return new ActionRowBuilder<ButtonBuilder>().addComponents(new ButtonBuilder().setCustomId("staff:cancel:"+session).setLabel(review?"Revoke Application":"Cancel Application").setStyle(ButtonStyle.Danger));
 }
 
-const reviewers = ["Headmaster","Deputy Headmaster","High Council","Head Prefect"];
+
 await db`CREATE TABLE IF NOT EXISTS staff_panels (guild TEXT PRIMARY KEY, channel TEXT NOT NULL, message TEXT NOT NULL)`;
 await db`CREATE TABLE IF NOT EXISTS staff_applications (id TEXT PRIMARY KEY, guild TEXT NOT NULL, applicant TEXT NOT NULL, position INTEGER NOT NULL, zone TEXT NOT NULL, answers TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', ticket TEXT, review_message TEXT, created_at TIMESTAMPTZ DEFAULT NOW())`;
 await db`ALTER TABLE staff_applications ADD COLUMN IF NOT EXISTS house TEXT`;
@@ -52,8 +52,10 @@ async function houseOpenings(guild:string,house:string,position:number) {
 }
 await db`CREATE TABLE IF NOT EXISTS staff_sessions (id TEXT PRIMARY KEY, applicant TEXT NOT NULL, position INTEGER NOT NULL, expires TIMESTAMPTZ NOT NULL)`;
 await db`ALTER TABLE staff_sessions ADD COLUMN IF NOT EXISTS dm_message TEXT`;
+await db`ALTER TABLE staff_sessions ADD COLUMN IF NOT EXISTS guild TEXT`;
+await db`UPDATE staff_sessions SET guild=(SELECT MIN(guild) FROM staff_panels) WHERE guild IS NULL AND (SELECT COUNT(*) FROM staff_panels)=1`;
 export async function refreshOpenApplications(guild:Guild) {
-  const sessions=await db`SELECT * FROM staff_sessions WHERE expires>NOW()`;
+  const sessions=await db`SELECT * FROM staff_sessions WHERE guild=${guild.id} AND expires>NOW()`;
   for(const s of sessions) {
     try {
       const user=await guild.client.users.fetch(s.applicant);
@@ -81,11 +83,11 @@ function reviewMenu(id:string) {
 }
 export async function handleApplicationMessage(m:Message) {
  if(m.author.bot||m.inGuild())return;
- const key=environment.guildId+":"+m.author.id;
+ const key="dm:"+m.author.id;
  if(locks.has(key))return;
  locks.add(key);
  try{
- const [s]=await db`SELECT * FROM staff_sessions WHERE applicant=${m.author.id} AND expires>NOW() ORDER BY expires DESC LIMIT 1`;
+ const [s]=await db`SELECT * FROM staff_sessions WHERE applicant=${m.author.id} AND guild IS NOT NULL AND expires>NOW() ORDER BY expires DESC LIMIT 1`;
  if(!s)return;
  const draft=s.draft?JSON.parse(s.draft):{zone:"",answers:[]};
  const wasEditing=Number.isInteger(draft.editQuestion);
@@ -128,7 +130,7 @@ export async function handleApplicationMessage(m:Message) {
 }
 class StaffError extends Error {}
 const locks = new Set<string>();
-await db`CREATE TABLE IF NOT EXISTS staff_restart_limits (applicant TEXT PRIMARY KEY, next_start TIMESTAMPTZ NOT NULL)`;
+await db`CREATE TABLE IF NOT EXISTS staff_guild_restart_limits (guild TEXT NOT NULL, applicant TEXT NOT NULL, next_start TIMESTAMPTZ NOT NULL, PRIMARY KEY (guild, applicant))`;
 await db`CREATE TABLE IF NOT EXISTS staff_tickets (channel TEXT PRIMARY KEY, guild TEXT NOT NULL, applicant TEXT NOT NULL, application TEXT NOT NULL, claimed_by TEXT, closed BOOLEAN NOT NULL DEFAULT FALSE)`;
 function ticketControls(closed=false,claimed=false){
  return [new ActionRowBuilder<ButtonBuilder>().addComponents(
@@ -137,23 +139,14 @@ function ticketControls(closed=false,claimed=false){
  new ButtonBuilder().setCustomId("staff:ticketmanage:delete").setLabel("Delete").setStyle(ButtonStyle.Danger).setDisabled(!closed))];
 }
 
-await db`CREATE TABLE IF NOT EXISTS staff_migrations (id TEXT PRIMARY KEY)`;
-await db.begin(async tx=>{
- const [run]=await tx`INSERT INTO staff_migrations (id) VALUES ('reset-all-applications-20261206-second-test') ON CONFLICT DO NOTHING RETURNING id`;
- if(!run)return;
- await tx`DELETE FROM staff_applications`;
- await tx`DELETE FROM staff_sessions`;
- await tx`DELETE FROM staff_restart_limits`;
-});
-
-export const staffCommand = new SlashCommandBuilder().setName("staffapp").setDescription("Publish, update or reset staff recruitment").setDefaultMemberPermissions(P.Administrator).addStringOption(o=>o.setName("action").setDescription("Recruitment action").addChoices({name:"Publish or update",value:"publish"},{name:"Reset all applications",value:"reset"}));
+export const staffCommand = new SlashCommandBuilder().setName("staffapp").setDescription("Publish, update or reset staff recruitment").setDefaultMemberPermissions(P.Administrator).addStringOption(o=>o.setName("action").setDescription("Recruitment action").addChoices({name:"Publish or update",value:"publish"},{name:"Reset all applications",value:"reset"})).addChannelOption(o=>o.setName("review_channel").setDescription("Private staff review channel").addChannelTypes(ChannelType.GuildText)).addRoleOption(o=>o.setName("reviewer_role").setDescription("Role authorized to review applications")).addRoleOption(o=>o.setName("apprentice_role").setDescription("Role assigned to accepted applicants"));
 async function openings(guild:string, position:number) {
   const result = await db`SELECT COUNT(*)::int AS n FROM staff_applications WHERE guild=${guild} AND position=${position} AND status IN ('accepted','accepting')`;
   return Math.max(0, roles[position].slots - Number(result[0].n));
 }
 async function payload(guild:string) {
   const counts = await Promise.all(roles.map((_,n)=>openings(guild,n)));
-  const embed = new EmbedBuilder().setTitle("✦ The K:03 Society | Staff Recruitment").setDescription("**Staff applications are now open!**\n\nExplore the available positions below and select a role to begin your application. All submissions are reviewed privately by senior staff.\n\nApproved applicants begin as **Apprentices**.\n\nYou have **60 minutes** to complete and submit your application after selecting a position.").setColor(0x7564a5);
+  const embed = new EmbedBuilder().setTitle("✦ Staff Recruitment").setDescription("**Staff applications are now open!**\n\nExplore the available positions below and select a role to begin your application. All submissions are reviewed privately by senior staff.\n\nApproved applicants begin as **Apprentices**.\n\nYou have **60 minutes** to complete and submit your application after selecting a position.").setColor(0x7564a5);
   const houseCounts=await Promise.all(houseNames.map(h=>houseOpenings(guild,h,4)));
   const headCounts=await Promise.all(houseNames.map(h=>houseOpenings(guild,h,2)));
   roles.forEach((r,n)=>n!==5&&embed.addFields({name:roleEmojis[n]+" "+r.name+" — "+counts[n]+" opening"+(counts[n]===1?"":"s"),value:r.description+((n===4||n===2)?"\n"+houseNames.map((h,k)=>["🩷","🖤","💚","💜"][k]+" **"+h+"**: "+(n===2?headCounts[k]:houseCounts[k])).join("  •  "):"")}));
@@ -184,22 +177,36 @@ async function notify(i:Interaction, user:string, message:string) {
   try { await (await i.client.users.fetch(user)).send(message); return true; } catch { return false; }
 }
 export async function handleStaff(i:Interaction) {
-  if(i.inGuild()&&i.guildId!==environment.guildId)return;
-  const guild=i.guild??await i.client.guilds.fetch(environment.guildId);
   try {
+    const sessionId=(i.isButton()||i.isStringSelectMenu())?i.customId.split(":")[2]:undefined;
+    const dmSession=!i.inGuild()&&sessionId?(await db`SELECT guild FROM staff_sessions WHERE id=${sessionId} AND applicant=${i.user.id} AND expires>NOW()`)[0]:null;
+    const guild=i.guild??(dmSession?.guild?await i.client.guilds.fetch(dmSession.guild):null);
+    if(!guild)throw new StaffError("This application session is no longer active.");
+    let [config]=await db`SELECT * FROM staff_config WHERE guild=${guild.id}`;
     if(i.isChatInputCommand()&&i.commandName==="staffapp") {
       await i.deferReply({flags:MessageFlags.Ephemeral});
       if(!i.inGuild()||!i.memberPermissions?.has(P.Administrator))throw new StaffError("Administrator required.");
       if(i.options.getString("action")==="reset"){
         await db.begin(async tx=>{
           await tx`DELETE FROM staff_applications WHERE guild=${guild.id}`;
-          await tx`DELETE FROM staff_sessions`;
-          await tx`DELETE FROM staff_restart_limits`;
+          await tx`DELETE FROM staff_sessions WHERE guild=${guild.id}`;
+          await tx`DELETE FROM staff_guild_restart_limits WHERE guild=${guild.id}`;
         });
         await refreshStaffPanel(guild).catch(console.error);
         await i.editReply("All staff applications, active sessions and reopening cooldowns have been reset.");
         return;
       }
+      const review=i.options.getChannel("review_channel");
+      const reviewer=i.options.getRole("reviewer_role");
+      const apprentice=i.options.getRole("apprentice_role");
+      if(review||reviewer||apprentice){
+        if(!review||!reviewer||!apprentice)throw new StaffError("Provide all three configuration options together.");
+        const channel=await guild.channels.fetch(review.id);
+        const role=await guild.roles.fetch(apprentice.id);
+        if(channel?.type!==ChannelType.GuildText||channel.permissionsFor(guild.roles.everyone)?.has(P.ViewChannel)||reviewer.id===guild.id||!role?.editable||role.managed||role.permissions.has(P.Administrator)||role.id===reviewer.id)throw new StaffError("Choose a private review channel and distinct, valid staff roles.");
+        [config]=await db`INSERT INTO staff_config (guild,review_channel,reviewer_role,apprentice_role) VALUES (${guild.id},${review.id},${reviewer.id},${apprentice.id}) ON CONFLICT (guild) DO UPDATE SET review_channel=EXCLUDED.review_channel,reviewer_role=EXCLUDED.reviewer_role,apprentice_role=EXCLUDED.apprentice_role RETURNING *`;
+      }
+      if(!config)throw new StaffError("Configure review_channel, reviewer_role and apprentice_role first.");
       if(!i.channel?.isSendable())throw new StaffError("Use a text channel.");
       const p=(await db`SELECT * FROM staff_panels WHERE guild=${guild.id}`)[0];
       let replacePanel=!p;
@@ -210,15 +217,22 @@ export async function handleStaff(i:Interaction) {
       if(replacePanel){const m=await i.channel.send(await payload(guild.id));await db`INSERT INTO staff_panels (guild,channel,message) VALUES (${guild.id},${m.channelId},${m.id}) ON CONFLICT (guild) DO UPDATE SET channel=EXCLUDED.channel,message=EXCLUDED.message`;}
       await i.editReply("Recruitment panel published or updated.");return;
     }
+    if(!config)throw new StaffError("Staff recruitment is not configured in this server.");
+    const reviewId=config.review_channel;
     if(i.isStringSelectMenu()&&i.customId==="staff:apply") {
       const p=(await db`SELECT * FROM staff_panels WHERE guild=${guild.id}`)[0];
       const n=Number(i.values[0]);
       if(!p||p.message!==i.message.id||!roles[n]||!await openings(guild.id,n))throw new StaffError("This position is unavailable.");
       await i.deferReply({flags:MessageFlags.Ephemeral});
+      const startKey="start:"+i.user.id;
+      if(locks.has(startKey))throw new StaffError("Application start already in progress.");
+      locks.add(startKey);
+      try {
       const active=await db`SELECT * FROM staff_sessions WHERE applicant=${i.user.id} AND expires>NOW()`;
       if(active.length){
         const dm=await i.user.createDM();
         for(const s of active){
+          if(s.guild!==guild.id)throw new StaffError("Finish or cancel your open application in the other server first.");
           let message;
           try {
             if(s.dm_message)message=await dm.messages.fetch({message:s.dm_message,force:true});
@@ -232,22 +246,23 @@ export async function handleStaff(i:Interaction) {
         }
       }
       if(i.user.id!==guild.ownerId){
-      const [allowed]=await db`INSERT INTO staff_restart_limits (applicant,next_start) VALUES (${i.user.id},NOW()+INTERVAL '5 minutes') ON CONFLICT (applicant) DO UPDATE SET next_start=EXCLUDED.next_start WHERE staff_restart_limits.next_start<=NOW() RETURNING applicant`;
-      if(!allowed){const [limit]=await db`SELECT next_start FROM staff_restart_limits WHERE applicant=${i.user.id}`;throw new StaffError("You've been rate limited. Please try again <t:"+Math.floor(new Date(limit.next_start).getTime()/1000)+":R>.");}
+      const [allowed]=await db`INSERT INTO staff_guild_restart_limits (guild,applicant,next_start) VALUES (${guild.id},${i.user.id},NOW()+INTERVAL '5 minutes') ON CONFLICT (guild,applicant) DO UPDATE SET next_start=EXCLUDED.next_start WHERE staff_guild_restart_limits.next_start<=NOW() RETURNING applicant`;
+      if(!allowed){const [limit]=await db`SELECT next_start FROM staff_guild_restart_limits WHERE guild=${guild.id} AND applicant=${i.user.id}`;throw new StaffError("You've been rate limited. Please try again <t:"+Math.floor(new Date(limit.next_start).getTime()/1000)+":R>.");}
       }
       const session=crypto.randomUUID();
-      await db`DELETE FROM staff_sessions WHERE expires<=NOW() OR applicant=${i.user.id}`;
-      const [created]=await db`INSERT INTO staff_sessions (id,applicant,position,expires) VALUES (${session},${i.user.id},${n},NOW()+INTERVAL '1 hour') RETURNING expires`;
+      await db`DELETE FROM staff_sessions WHERE guild=${guild.id} AND (expires<=NOW() OR applicant=${i.user.id})`;
+      const [created]=await db`INSERT INTO staff_sessions (id,guild,applicant,position,expires) VALUES (${session},${guild.id},${i.user.id},${n},NOW()+INTERVAL '1 hour') RETURNING expires`;
       const applicant=await guild.members.fetch({user:i.user.id,force:true});
       try { const dmMessage=await applicant.send({content:applicationIntro(n,new Date(created.expires)),embeds:[questionEmbed(n,0)],components:[cancelMenu(session)]}); await db`UPDATE staff_sessions SET dm_message=${dmMessage.id} WHERE id=${session}`; } catch(e) {
         await db`DELETE FROM staff_sessions WHERE id=${session}`;
-        await db`DELETE FROM staff_restart_limits WHERE applicant=${i.user.id}`;
+        await db`DELETE FROM staff_guild_restart_limits WHERE guild=${guild.id} AND applicant=${i.user.id}`;
         console.error("Application DM delivery failed",e);
         const code=Number((e as {code?:number})?.code);
         if(code===50007||code===50278)throw new StaffError("I couldn’t send your application by DM. Enable Direct Messages in this server’s privacy settings, make sure the bot is not blocked, and try again.");
         throw new StaffError("Your application DM could not be delivered. Please try again later or contact staff.");
       }
       await i.editReply("Your application has been sent to your DMs.");return;
+      }finally{locks.delete(startKey);}
     }
     if(i.isButton()&&i.customId.startsWith("staff:cancel:")) {
       const session=i.customId.split(":")[2];
@@ -255,16 +270,16 @@ export async function handleStaff(i:Interaction) {
       if(locks.has(key))throw new StaffError("Submission already in progress.");
       locks.add(key);
       try {
-        const [s]=await db`DELETE FROM staff_sessions WHERE applicant=${i.user.id} AND EXISTS (SELECT 1 FROM staff_sessions AS current_session WHERE current_session.id=${session} AND current_session.applicant=${i.user.id}) RETURNING id`;
+        const [s]=await db`DELETE FROM staff_sessions WHERE id=${session} AND guild=${guild.id} AND applicant=${i.user.id} RETURNING id`;
         if(!s)throw new StaffError("This application session is no longer active.");
-        const [limit]=i.user.id===guild.ownerId?[]:await db`SELECT next_start FROM staff_restart_limits WHERE applicant=${i.user.id} AND next_start>NOW()`;
+        const [limit]=i.user.id===guild.ownerId?[]:await db`SELECT next_start FROM staff_guild_restart_limits WHERE guild=${guild.id} AND applicant=${i.user.id} AND next_start>NOW()`;
         await i.reply({content:"Your application has been cancelled."+(limit?" You can reopen an application <t:"+Math.floor(new Date(limit.next_start).getTime()/1000)+":R>.":" You can start a new application from the recruitment panel."),components:[],embeds:[]});
       }finally{locks.delete(key);}
       return;
     }
     if(i.isButton()&&i.customId.startsWith("staff:edit:")) {
       const session=i.customId.split(":")[2];
-      const [s]=await db`SELECT * FROM staff_sessions WHERE id=${session} AND applicant=${i.user.id} AND dm_message=${i.message.id} AND expires>NOW()`;
+      const [s]=await db`SELECT * FROM staff_sessions WHERE id=${session} AND guild=${guild.id} AND applicant=${i.user.id} AND dm_message=${i.message.id} AND expires>NOW()`;
       if(!s)throw new StaffError("This application session is no longer active.");
       const questions=["Time zone",...roles[s.position].questions];
       await i.reply({content:"Which question would you like to edit?",components:[new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(new StringSelectMenuBuilder().setCustomId("staff:editquestion:"+session+":"+i.message.id).setPlaceholder("Select a question").addOptions(questions.map((q,k)=>({label:"Question "+(k+1),description:q.slice(0,100),value:String(k)}))))]});
@@ -276,12 +291,12 @@ export async function handleStaff(i:Interaction) {
       if(locks.has(key))throw new StaffError("Application action in progress.");
       locks.add(key);
       try{
-      const [s]=await db`SELECT * FROM staff_sessions WHERE id=${session} AND applicant=${i.user.id} AND dm_message=${reviewId} AND expires>NOW()`;
+      const [s]=await db`SELECT * FROM staff_sessions WHERE id=${session} AND guild=${guild.id} AND applicant=${i.user.id} AND dm_message=${reviewId} AND expires>NOW()`;
       if(!s)throw new StaffError("This question selection is no longer active.");
       const step=Number(i.values[0]),draft=JSON.parse(s.draft);
       if(!Number.isInteger(step)||step<0||step>roles[s.position].questions.length||draft.answers.length!==roles[s.position].questions.length)throw new StaffError("Invalid question selection.");
       draft.editQuestion=step;
-      const [saved]=await db`UPDATE staff_sessions SET draft=${JSON.stringify(draft)} WHERE id=${session} AND applicant=${i.user.id} AND expires>NOW() RETURNING id`;
+      const [saved]=await db`UPDATE staff_sessions SET draft=${JSON.stringify(draft)} WHERE id=${session} AND guild=${guild.id} AND applicant=${i.user.id} AND expires>NOW() RETURNING id`;
       if(!saved)throw new StaffError("This application session is no longer active.");
       await i.reply({content:"Type your replacement answer below.",embeds:[questionEmbed(s.position,step)],components:[cancelMenu(session)]});
       }finally{locks.delete(key);}
@@ -290,7 +305,7 @@ export async function handleStaff(i:Interaction) {
     if(i.isButton()&&i.customId.startsWith("staff:submit:")) {
       await i.deferReply();
       const session=i.customId.split(":")[2];
-      const [s]=await db`SELECT * FROM staff_sessions WHERE id=${session} AND applicant=${i.user.id} AND dm_message=${i.message.id} AND expires>NOW()`;
+      const [s]=await db`SELECT * FROM staff_sessions WHERE id=${session} AND guild=${guild.id} AND applicant=${i.user.id} AND dm_message=${i.message.id} AND expires>NOW()`;
       if(!s)throw new StaffError("Application expired. Start again from the recruitment panel.");
       if(!s.draft||Number.isInteger(JSON.parse(s.draft).editQuestion)||JSON.parse(s.draft).answers.length!==roles[s.position].questions.length)throw new StaffError("Answer all questions before submitting.");
       const {zone,answers:submittedAnswers}=JSON.parse(s.draft);
@@ -313,7 +328,7 @@ export async function handleStaff(i:Interaction) {
         try {m=await c.send({embeds:[applicationEmbed(a)],components:controls(id,"pending"),allowedMentions:{parse:[]}});}
         catch(e){await db`DELETE FROM staff_applications WHERE id=${id}`;throw e;}
         await db`UPDATE staff_applications SET review_message=${m.id} WHERE id=${id}`;
-        const msg="**✓ Application Received**\n\nYour application for **"+roles[n].name+"** has been received by The K:03 Society. Senior staff will contact you if further information is required.";
+        const msg="**✓ Application Received**\n\nYour application for **"+roles[n].name+"** has been received by the server staff. Senior staff will contact you if further information is required.";
         await db`DELETE FROM staff_sessions WHERE id=${session}`;
         await i.editReply({content:msg,embeds:[],components:[]});
       } finally {locks.delete(key);}
@@ -323,7 +338,7 @@ export async function handleStaff(i:Interaction) {
       if(!i.inGuild()||i.channel?.type!==ChannelType.GuildText)throw new StaffError("Use this in an application ticket.");
       await i.deferReply({flags:MessageFlags.Ephemeral});
       const channel=i.channel, member=await guild.members.fetch(i.user.id);
-      const senior=member.permissions.has(P.Administrator)||member.roles.cache.some(r=>reviewers.includes(r.name));
+      const senior=member.permissions.has(P.Administrator)||member.roles.cache.has(config.reviewer_role);
       const key=guild.id+":ticket:"+channel.id;
       if(locks.has(key))throw new StaffError("Another ticket action is in progress.");
       locks.add(key);
@@ -373,7 +388,7 @@ export async function handleStaff(i:Interaction) {
       await i.deferReply({flags:MessageFlags.Ephemeral});
       if(!i.inGuild())throw new StaffError("Review actions must be used in the server.");
       const member=await guild.members.fetch(i.user.id);
-      if(i.channelId!==reviewId||!(member.permissions.has(P.Administrator)||member.roles.cache.some(r=>reviewers.includes(r.name))))throw new StaffError("Senior staff only.");
+      if(i.channelId!==reviewId||!(member.permissions.has(P.Administrator)||member.roles.cache.has(config.reviewer_role)))throw new StaffError("Senior staff only.");
       const [,action,id]=i.customId.split(":");
       const key=guild.id+":review";
       if(locks.has(key))throw new StaffError("Another review is in progress. Try again.");
@@ -393,7 +408,7 @@ export async function handleStaff(i:Interaction) {
           }
           const target=await guild.members.fetch(a.applicant);
           if(a.position===5)throw new StaffError("Apprentice is no longer a standalone application.");
-          const role=(await guild.roles.fetch()).find(x=>x.name==="Apprentice");
+          const role=await guild.roles.fetch(config.apprentice_role);
           if(!role?.editable||role.permissions.has(P.Administrator))throw new StaffError("Apprentice role is not assignable.");
           await db`UPDATE staff_applications SET status='accepting' WHERE id=${id}`;
           try {await target.roles.add(role,"Approved staff application: "+r.name);}catch(e){await db`UPDATE staff_applications SET status='pending' WHERE id=${id}`;throw e;}
@@ -406,7 +421,7 @@ export async function handleStaff(i:Interaction) {
         } else if(action==="ticket") {
           if(a.ticket)throw new StaffError("Ticket already exists.");
           await guild.members.fetch(a.applicant);
-          const staff=(await guild.roles.fetch()).filter(x=>reviewers.includes(x.name));
+          const staff=(await guild.roles.fetch()).filter(x=>x.id===config.reviewer_role);
           const allow=[P.ViewChannel,P.SendMessages,P.ReadMessageHistory];
           const c=await guild.channels.create({name:"application-"+id.slice(0,8),type:ChannelType.GuildText,parent:i.channel?.type===ChannelType.GuildText?i.channel.parentId:undefined,permissionOverwrites:[{id:guild.id,deny:[P.ViewChannel]},{id:a.applicant,allow},{id:guild.client.user.id,allow:[...allow,P.ManageChannels]},...staff.map(x=>({id:x.id,allow}))]});
           await db`UPDATE staff_applications SET ticket=${c.id} WHERE id=${id}`;
