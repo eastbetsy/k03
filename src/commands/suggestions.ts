@@ -86,7 +86,7 @@ export async function handleSuggestions(i: ChatInputCommandInteraction) {
       await i.showModal(new ModalBuilder().setCustomId("time-request:submit").setTitle("Request Event Times")
         .addComponents(
           new ActionRowBuilder<TextInputBuilder>().addComponents(new TextInputBuilder().setCustomId("event").setLabel("Event name (include date if recurring)").setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(100)),
-          new ActionRowBuilder<TextInputBuilder>().addComponents(new TextInputBuilder().setCustomId("times").setLabel("Alternative times (one per line)").setStyle(TextInputStyle.Paragraph).setPlaceholder("2027-01-02 19:00 -05:00\n2027-01-03 20:30 -05:00").setRequired(true).setMaxLength(1000))
+          new ActionRowBuilder<TextInputBuilder>().addComponents(new TextInputBuilder().setCustomId("times").setLabel("Alternative times (one per line)").setStyle(TextInputStyle.Paragraph).setPlaceholder("January 2, 7 PM ET\nSaturday, 6 PM GMT\nJanuary 4, 8:30 PM KST").setRequired(true).setMaxLength(1000))
         ));
       return;
     }
@@ -201,14 +201,72 @@ function timeDatabase() {
 function parseSlots(raw: string): number[] {
   const lines = raw.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
   if (!lines.length || lines.length > 20) throw new UserError("Enter 1–20 times, one per line.");
+  const months = ["january","february","march","april","may","june","july","august","september","october","november","december"];
+  const weekdays = ["sunday","monday","tuesday","wednesday","thursday","friday","saturday"];
+  const offsets: Record<string,number> = {UTC:0,GMT:0,Z:0,EST:-300,EDT:-240,CST:-360,CDT:-300,MST:-420,MDT:-360,PST:-480,PDT:-420,BST:60,CET:60,CEST:120,EET:120,EEST:180,IST:330,JST:540,KST:540,SGT:480,HKT:480,PHT:480,AEST:600,AEDT:660,ACST:570,ACDT:630,AWST:480,NZST:720,NZDT:780};
+  const regions: Record<string,string> = {ET:"America/New_York",CT:"America/Chicago",MT:"America/Denver",PT:"America/Los_Angeles"};
+  const now = Date.now();
+  const example = "Try January 2, 7 PM EST or Saturday, 6 PM GMT (one time per line). Include your time zone, such as ET, PT, GMT or KST.";
   const slots = lines.map(line => {
-    const m = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}):(\d{2})\s*(Z|[+-]\d{2}:\d{2})$/i.exec(line);
-    if (!m || Number(m[2]) > 23 || Number(m[3]) > 59) throw new UserError("Use YYYY-MM-DD HH:mm ±HH:mm for each time (or Z for UTC).");
-    const day = new Date(m[1] + "T00:00:00Z");
-    if (!Number.isFinite(day.getTime()) || day.toISOString().slice(0,10) !== m[1]) throw new UserError("Enter a valid calendar date.");
-    const ms = Date.parse(m[1] + "T" + m[2] + ":" + m[3] + ":00" + m[4].toUpperCase());
-    if (!Number.isFinite(ms) || ms <= Date.now()) throw new UserError("Enter valid future times with a UTC offset.");
-    return Math.floor(ms / 1000);
+    const m = /^(.*?)\s*,?\s+(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?\s+([A-Z]{1,5}|[+-]\d{2}:\d{2})$/i.exec(line.replace(/\b([ap])\.?m\.?/gi,"$1M").replace(/(\d)T(?=\d{2}:)/,"$1 ").replace(/(\d)(Z|[+-]\d{2}:\d{2})$/i,"$1 $2"));
+    if (!m) throw new UserError("I couldn't read \"" + line.slice(0,100) + "\". " + example);
+    const zone = m[5].toUpperCase();
+    const region = regions[zone];
+    let offset = offsets[zone];
+    if (/^[+-]\d{2}:\d{2}$/.test(zone)) {
+      const h = Number(zone.slice(1,3)), min = Number(zone.slice(4));
+      if (h > 14 || min > 59 || (h === 14 && min !== 0)) throw new UserError("That time zone is not valid. " + example);
+      offset = (zone[0] === "-" ? -1 : 1) * (h*60+min);
+    }
+    if (!region && !Number.isFinite(offset)) throw new UserError("I don't recognize the time zone \"" + zone + "\". " + example);
+    const formatter = region ? new Intl.DateTimeFormat("en-CA",{timeZone:region,year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"}) : undefined;
+    function wall(ms:number) {
+      if (!formatter) return ms+offset*60000;
+      const parts=Object.fromEntries(formatter.formatToParts(new Date(ms)).map(p=>[p.type,p.value]));
+      return Date.UTC(+parts.year,+parts.month-1,+parts.day,+parts.hour,+parts.minute,+parts.second);
+    }
+    function instant(local:number) {
+      if (!formatter) return local-offset*60000;
+      const candidates = [...new Set([local-12*3600000,local+12*3600000].map(t=>local-(wall(t)-t)))].filter(t=>wall(t)===local).sort((a,b)=>a-b);
+      if (!candidates.length) throw new UserError("That local time does not exist because of daylight saving. Choose another time.");
+      return candidates.find(t=>t>now) ?? candidates[0];
+    }
+    let hour=Number(m[2]); const minute=Number(m[3]??0);
+    if (minute>59 || (m[4] ? hour<1||hour>12 : hour>23)) throw new UserError("Enter a valid time, such as 7 PM or 8:30 PM.");
+    if (m[4]) hour=hour%12+(m[4].toUpperCase()==="PM"?12:0);
+    const today=new Date(wall(now));
+    const date=m[1].trim().replace(/,$/,"").toLowerCase().replace(/(\d)(st|nd|rd|th)\b/g,"$1");
+    let local:number;
+    const weekday=weekdays.findIndex(d=>date===d||date===d.slice(0,3));
+    if (date==="today"||date==="tomorrow"||weekday>=0) {
+      const delta=date==="today"?0:date==="tomorrow"?1:(weekday-today.getUTCDay()+7)%7;
+      local=Date.UTC(today.getUTCFullYear(),today.getUTCMonth(),today.getUTCDate()+delta,hour,minute);
+      if (weekday>=0 && instant(local)<=now) local+=7*86400000;
+    } else {
+      const iso=/^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(date);
+      const named=/^([a-z]+)\s+(\d{1,2})(?:,?\s+(\d{4}))?$/.exec(date);
+      const numeric=/^(\d{1,2})\/(\d{1,2})(?:\/(\d{4}))?$/.exec(date);
+      const year=iso?+iso[1]:named?.[3]?+named[3]:numeric?.[3]?+numeric[3]:today.getUTCFullYear();
+      const month=iso?+iso[2]-1:named?months.findIndex(d=>named[1]===d||named[1]===d.slice(0,3)):numeric?+numeric[1]-1:-1;
+      const day=iso?+iso[3]:named?+named[2]:numeric?+numeric[2]:0;
+      const explicit=!!(iso||named?.[3]||numeric?.[3]);
+      function valid(y:number) {
+        const t=Date.UTC(y,month,day,hour,minute);
+        const d=new Date(t);
+        return d.getUTCFullYear()===y&&d.getUTCMonth()===month&&d.getUTCDate()===day?t:NaN;
+      }
+      local=valid(year);
+      if (!explicit && (!Number.isFinite(local)||instant(local)<=now)) {
+        // A yearless date means its next occurrence, including leap day.
+        for(let y=year+1;y<=year+8;y++) {
+          const t=valid(y); if(Number.isFinite(t)){local=t;break;}
+        }
+      }
+      if (!Number.isFinite(local)) throw new UserError("That date isn't valid. " + example);
+    }
+    const ms=instant(local);
+    if (ms<=now) throw new UserError("Please choose a time in the future. " + example);
+    return Math.floor(ms/1000);
   });
   return [...new Set(slots)];
 }
