@@ -9,7 +9,11 @@ import { database, getSuggestionConfig, saveSuggestionConfig, type BacklogCatego
 
 export const suggestionsCommand = new SlashCommandBuilder()
   .setName("suggestions").setDescription("Submit a suggestion")
-  .addSubcommand(sub => sub.setName("backlog").setDescription("Suggest a movie or show for the backlog"));
+  .addSubcommand(sub => sub.setName("backlog").setDescription("Suggest a movie or show for the backlog"))
+  .addSubcommand(sub => sub.setName("vote").setDescription("Create a live availability or request poll")
+    .addStringOption(o => o.setName("question").setDescription("What should members vote on?").setRequired(true).setMaxLength(300))
+    .addStringOption(o => o.setName("options").setDescription("Separate 2–10 choices with | (include time zones for event times)").setRequired(true).setMaxLength(560))
+    .addIntegerOption(o => o.setName("hours").setDescription("Hours until voting closes (default 24)").setMinValue(1).setMaxValue(768)));
 
 export const configCommand = new SlashCommandBuilder()
   .setName("config").setDescription("Configure bot features")
@@ -81,6 +85,32 @@ export async function handleConfig(i: ChatInputCommandInteraction) {
 export async function handleSuggestions(i: ChatInputCommandInteraction) {
   try {
     if (!i.guildId) throw new UserError("Use this command in a server.");
+    if (i.options.getSubcommand() === "vote") {
+      if (!i.memberPermissions?.has(permissions.Administrator)) throw new UserError("Only administrators can create voting polls.");
+      const question = i.options.getString("question", true).trim();
+      const choices = i.options.getString("options", true).split("|").map(value => value.trim());
+      if (!question || choices.length < 2 || choices.length > 10 || choices.some(value => !value || value.length > 55) ||
+          new Set(choices.map(value => value.toLowerCase())).size !== choices.length) {
+        throw new UserError("Enter a question and 2–10 distinct choices, each 1–55 characters, separated by |.");
+      }
+      if (!i.guild || !i.channelId) throw new UserError("Use this command in a server text channel.");
+      await i.deferReply({ flags: MessageFlags.Ephemeral });
+      const channel = await channelFor(i.guild, i.channelId);
+      const me = i.guild.members.me ?? await i.guild.members.fetchMe();
+      if (!channel.permissionsFor(me)?.has(permissions.SendPolls)) throw new UserError("The bot needs the Send Polls permission in this channel.");
+      const message = await channel.send({
+        content: "Select every option that works for you. Voting closes automatically.",
+        poll: {
+          question: { text: question },
+          answers: choices.map(text => ({ text })),
+          duration: i.options.getInteger("hours") ?? 24,
+          allowMultiselect: true,
+        },
+        allowedMentions: { parse: [] },
+      });
+      await i.editReply("Voting poll created: " + message.url);
+      return;
+    }
     const labels = { netflix: "Netflix", youtube: "YouTube Premium", kdrama: "K-Drama", other: "Other" };
     const buttons = new ActionRowBuilder<ButtonBuilder>().addComponents(
       categories.map(category => new ButtonBuilder()
