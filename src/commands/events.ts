@@ -1,5 +1,5 @@
 import {
-  ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, GuildScheduledEventStatus,
+  ActionRowBuilder, ButtonBuilder, ButtonStyle, ContainerBuilder, TextDisplayBuilder, SeparatorBuilder, GuildScheduledEventStatus,
   MessageFlags, SlashCommandBuilder, escapeMarkdown, type Guild, type GuildScheduledEvent,
   type ChatInputCommandInteraction, type ButtonInteraction,
 } from "discord.js";
@@ -83,14 +83,24 @@ async function render(guild: Guild, page: number) {
     });
     return entries.length ? "### "+section.title+"\n"+entries.join("\n\n") : "";
   }).filter(Boolean);
-  const embed=new EmbedBuilder().setTitle("✦  Server Events").setColor(0xB8A1E3)
-    .setDescription("**Current:** "+count("Current")+"  ·  **Upcoming:** "+count("Upcoming")+"  ·  **Past:** "+(rows.length-count("Current")-count("Upcoming"))+
-      "\n\n"+(blocks.join("\n\n")||"No recorded events."))
-    .setFooter({text:"Page "+(page+1)+" / "+pages+" · "+rows.length+" recorded events · Times shown locally"});
-  return {content:"",embeds:[embed],components: pages===1 ? [] : [new ActionRowBuilder<ButtonBuilder>().addComponents(
+  const container = new ContainerBuilder().setAccentColor(0xB8A1E3)
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(
+      "## ✦  Server Events\n**Current:** "+count("Current")+"  ·  **Upcoming:** "+count("Upcoming")+"  ·  **Past:** "+(rows.length-count("Current")-count("Upcoming"))
+    ));
+  for (const block of blocks.length ? blocks : ["No recorded events."]) {
+    container.addSeparatorComponents(new SeparatorBuilder().setDivider(true));
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(block));
+  }
+  container.addSeparatorComponents(new SeparatorBuilder().setDivider(true));
+  container.addTextDisplayComponents(new TextDisplayBuilder().setContent(
+    "-# Page "+(page+1)+" / "+pages+" · "+rows.length+" recorded events · Times shown locally"
+  ));
+  if (pages>1) container.addActionRowComponents(new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder().setCustomId("events-page:shared:"+(page-1)).setLabel("Previous").setStyle(ButtonStyle.Secondary).setDisabled(page===0),
     new ButtonBuilder().setCustomId("events-page:shared:"+(page+1)).setLabel("Next").setStyle(ButtonStyle.Secondary).setDisabled(page===pages-1)
-  )],allowedMentions:{parse:[] as []}};
+  ));
+  return {flags:MessageFlags.IsComponentsV2 as MessageFlags.IsComponentsV2,components:[container],allowedMentions:{parse:[] as []}};
+
 }
 type TableRow = {channel_id:string;message_id:string;page:number};
 const queue = new Map<string,Promise<unknown>>();
@@ -108,7 +118,7 @@ async function editTables(guild: Guild) {
       const channel = await guild.channels.fetch(table.channel_id);
       if (!channel?.isTextBased() || !("messages" in channel)) continue;
       const message = await channel.messages.fetch(table.message_id);
-      await message.edit({...await render(guild,Number(table.page)),attachments:[]});
+      await message.edit({...await render(guild,Number(table.page)),content:null,embeds:[],attachments:[]});
     } catch(e) {
       // Only forget a confirmed deleted message/channel; never create replacements automatically.
       if ([10008,10003].includes(Number((e as {code?:number}).code))) {
@@ -143,10 +153,10 @@ export async function handleEvents(i: ChatInputCommandInteraction) {
       }
       if(!existing) {
         const pins=await channel.messages.fetchPinned();
-        existing=pins.find(m=>m.author.id===i.client.user.id && (m.embeds.some(embed=>embed.title==="✦  Server Events") || m.content.startsWith("**✦  Server Events**")))??null;
+        existing=pins.find(m=>m.author.id===i.client.user.id && (m.embeds.some(embed=>embed.title==="✦  Server Events") || m.content.startsWith("**✦  Server Events**") || (m.flags.has(MessageFlags.IsComponentsV2) && m.components.some(component=>JSON.stringify(component.toJSON()).includes("## ✦  Server Events")))))??null;
       }
       const panel=await render(guild,0);
-      const message=existing ? await existing.edit({...panel,attachments:[]}) : await channel.send(panel);
+      const message=existing ? await existing.edit({...panel,content:null,embeds:[],attachments:[]}) : await channel.send(panel);
       await db`INSERT INTO discord_event_tables (guild,channel_id,message_id,page) VALUES (${guild.id},${channel.id},${message.id},0)
         ON CONFLICT(guild,channel_id) DO UPDATE SET message_id=EXCLUDED.message_id,page=0`;
       return message;
@@ -165,7 +175,7 @@ export async function handleEventsPage(i: ButtonInteraction) {
     await serialized(guild,async()=>{
       const db=await eventDb();
       const panel=await render(guild,Number(page)||0);
-      await i.message.edit({...panel,attachments:[]});
+      await i.message.edit({...panel,content:null,embeds:[],attachments:[]});
       await db`UPDATE discord_event_tables SET page=${Math.max(0,Number(page)||0)} WHERE guild=${guild.id} AND channel_id=${i.channelId} AND message_id=${i.message.id}`;
     });
   } catch(e) { console.error("Events page failed",e); await i.followUp({content:"Unable to load this page.",flags:MessageFlags.Ephemeral}); }
