@@ -1,10 +1,11 @@
 import { Client, GatewayIntentBits, Events } from "discord.js";
 import { environment } from "./config/environment";
+import { handleEvents, handleEventsPage, recordEvent, syncEvents } from "./commands/events";
 import { onReady } from "./events/ready";
 import { handleBacklog, handleBacklogView } from "./commands/backlog";
 import { handleConfig, handleSuggestions, handleSuggestionCategory, handleSuggestionForm, handleSuggestionReview, handleTimeRequest } from "./commands/suggestions";
 
-const client = new Client({ intents: [GatewayIntentBits.Guilds] });
+const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildScheduledEvents] });
 client.once(Events.ClientReady, c => {
   void onReady(c).catch(error => {
     console.error(error);
@@ -14,9 +15,12 @@ client.once(Events.ClientReady, c => {
 });
 client.on(Events.InteractionCreate, interaction => {
   if (interaction.isChatInputCommand()) {
+    if (interaction.commandName === "events") void handleEvents(interaction).catch(console.error);
     if (interaction.commandName === "backlog") void handleBacklog(interaction).catch(console.error);
     if (interaction.commandName === "suggestions") void handleSuggestions(interaction).catch(console.error);
     if (interaction.commandName === "config") void handleConfig(interaction).catch(console.error);
+  } else if (interaction.isButton() && interaction.customId.startsWith("events-page:")) {
+    void handleEventsPage(interaction).catch(console.error);
   } else if ((interaction.isModalSubmit() && interaction.customId === "time-request:submit") || (interaction.isButton() && interaction.customId.startsWith("time-request:close:"))) {
     void handleTimeRequest(interaction).catch(console.error);
   } else if ((interaction.isButton() || interaction.isStringSelectMenu()) && interaction.customId.startsWith("backlog-view:")) {
@@ -29,4 +33,11 @@ client.on(Events.InteractionCreate, interaction => {
     void handleSuggestionReview(interaction).catch(console.error);
   }
 });
+client.on(Events.GuildScheduledEventCreate, event => { void recordEvent(event).catch(console.error); });
+client.on(Events.GuildScheduledEventUpdate, (_old, event) => { void recordEvent(event).catch(console.error); });
+client.on(Events.GuildScheduledEventDelete, event => { void recordEvent(event, true).catch(console.error); });
+client.once(Events.ClientReady, c => {
+  for (const guild of c.guilds.cache.values()) void syncEvents(guild).catch(console.error);
+});
+client.on(Events.GuildCreate, guild => { void syncEvents(guild).catch(console.error); });
 await client.login(environment.token);
