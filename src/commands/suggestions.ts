@@ -10,10 +10,7 @@ import { database, getSuggestionConfig, saveSuggestionConfig, type BacklogCatego
 export const suggestionsCommand = new SlashCommandBuilder()
   .setName("suggestions").setDescription("Submit a suggestion")
   .addSubcommand(sub => sub.setName("backlog").setDescription("Suggest a movie or show for the backlog"))
-  .addSubcommand(sub => sub.setName("vote").setDescription("Create a live availability or request poll")
-    .addStringOption(o => o.setName("question").setDescription("What should members vote on?").setRequired(true).setMaxLength(300))
-    .addStringOption(o => o.setName("options").setDescription("Separate 2–10 choices with | (include time zones for event times)").setRequired(true).setMaxLength(560))
-    .addIntegerOption(o => o.setName("hours").setDescription("Hours until voting closes (default 24)").setMinValue(1).setMaxValue(768)));
+  .addSubcommand(sub => sub.setName("time").setDescription("Request alternative times for an event"));
 
 export const configCommand = new SlashCommandBuilder()
   .setName("config").setDescription("Configure bot features")
@@ -85,30 +82,12 @@ export async function handleConfig(i: ChatInputCommandInteraction) {
 export async function handleSuggestions(i: ChatInputCommandInteraction) {
   try {
     if (!i.guildId) throw new UserError("Use this command in a server.");
-    if (i.options.getSubcommand() === "vote") {
-      if (!i.memberPermissions?.has(permissions.Administrator)) throw new UserError("Only administrators can create voting polls.");
-      const question = i.options.getString("question", true).trim();
-      const choices = i.options.getString("options", true).split("|").map(value => value.trim());
-      if (!question || choices.length < 2 || choices.length > 10 || choices.some(value => !value || value.length > 55) ||
-          new Set(choices.map(value => value.toLowerCase())).size !== choices.length) {
-        throw new UserError("Enter a question and 2–10 distinct choices, each 1–55 characters, separated by |.");
-      }
-      if (!i.guild || !i.channelId) throw new UserError("Use this command in a server text channel.");
-      await i.deferReply({ flags: MessageFlags.Ephemeral });
-      const channel = await channelFor(i.guild, i.channelId);
-      const me = i.guild.members.me ?? await i.guild.members.fetchMe();
-      if (!channel.permissionsFor(me)?.has(permissions.SendPolls)) throw new UserError("The bot needs the Send Polls permission in this channel.");
-      const message = await channel.send({
-        content: "Select every option that works for you. Voting closes automatically.",
-        poll: {
-          question: { text: question },
-          answers: choices.map(text => ({ text })),
-          duration: i.options.getInteger("hours") ?? 24,
-          allowMultiselect: true,
-        },
-        allowedMentions: { parse: [] },
-      });
-      await i.editReply("Voting poll created: " + message.url);
+    if (i.options.getSubcommand() === "time") {
+      await i.showModal(new ModalBuilder().setCustomId("time-request:submit").setTitle("Request Event Times")
+        .addComponents(
+          new ActionRowBuilder<TextInputBuilder>().addComponents(new TextInputBuilder().setCustomId("event").setLabel("Event name (include date if recurring)").setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(100)),
+          new ActionRowBuilder<TextInputBuilder>().addComponents(new TextInputBuilder().setCustomId("times").setLabel("Alternative times (one per line)").setStyle(TextInputStyle.Paragraph).setPlaceholder("2027-01-02 19:00 -05:00\n2027-01-03 20:30 -05:00").setRequired(true).setMaxLength(1000))
+        ));
       return;
     }
     const labels = { netflix: "Netflix", youtube: "YouTube Premium", kdrama: "K-Drama", other: "Other" };
@@ -198,4 +177,102 @@ export async function handleSuggestionReview(i: ButtonInteraction) {
     }
     await i.editReply(status === "accepted" ? "Suggestion accepted and added to /backlog." : "Suggestion denied and recorded in the moderation log.");
   } catch (error) { await fail(i, error); }
+}
+
+
+type TimeRequest = { id: string; event_name: string; channel_id: string; message_id: string | null; closed: boolean };
+let timeInit: Promise<Awaited<ReturnType<typeof database>>> | undefined;
+function timeDatabase() {
+  return timeInit ??= (async () => {
+    const db = await database();
+    await db`CREATE TABLE IF NOT EXISTS event_time_requests (
+      id TEXT PRIMARY KEY, guild TEXT NOT NULL, event_key TEXT NOT NULL, event_name TEXT NOT NULL,
+      channel_id TEXT NOT NULL, message_id TEXT, closed BOOLEAN NOT NULL DEFAULT FALSE,
+      UNIQUE(guild,event_key)
+    )`;
+    await db`CREATE TABLE IF NOT EXISTS event_time_choices (
+      request_id TEXT NOT NULL REFERENCES event_time_requests(id) ON DELETE CASCADE,
+      member_id TEXT NOT NULL, slot BIGINT NOT NULL, PRIMARY KEY(request_id,member_id,slot)
+    )`;
+    return db;
+  })().catch(error => { timeInit = undefined; throw error; });
+}
+
+function parseSlots(raw: string): number[] {
+  const lines = raw.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+  if (!lines.length || lines.length > 20) throw new UserError("Enter 1–20 times, one per line.");
+  const slots = lines.map(line => {
+    const m = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}):(\d{2})\s*(Z|[+-]\d{2}:\d{2})$/i.exec(line);
+    if (!m || Number(m[2]) > 23 || Number(m[3]) > 59) throw new UserError("Use YYYY-MM-DD HH:mm ±HH:mm for each time (or Z for UTC).");
+    const day = new Date(m[1] + "T00:00:00Z");
+    if (!Number.isFinite(day.getTime()) || day.toISOString().slice(0,10) !== m[1]) throw new UserError("Enter a valid calendar date.");
+    const ms = Date.parse(m[1] + "T" + m[2] + ":" + m[3] + ":00" + m[4].toUpperCase());
+    if (!Number.isFinite(ms) || ms <= Date.now()) throw new UserError("Enter valid future times with a UTC offset.");
+    return Math.floor(ms / 1000);
+  });
+  return [...new Set(slots)];
+}
+
+function timePanel(row: TimeRequest, counts: {slot: string; votes: string}[], total: number) {
+  const lines = counts.slice(0,20).map(c => {
+    const n = Number(c.votes), p = total ? n / total : 0;
+    const bars = Math.round(p * 10);
+    return "<t:" + c.slot + ":F>\n" + "█".repeat(bars) + "░".repeat(10-bars) + "  " + n + " · " + Math.round(p*100) + "%";
+  });
+  const embed = new EmbedBuilder().setColor(row.closed ? 0x57F287 : 0xB8A1E3)
+    .setTitle(row.closed ? "✦  Event Time Requests · Final Results" : "✦  Event Time Requests")
+    .setDescription(escapeMarkdown(row.event_name) + "\n\n" + total + " member(s) responded.\n\n" +
+      (lines.join("\n\n") || "No times submitted.") +
+      (counts.length > 20 ? "\n\nShowing top 20 of " + counts.length + " proposed times." : ""))
+    .setFooter({text: row.closed ? "Requests closed" : "Members: /suggestions time · use the same event name"});
+  return {embeds:[embed], components: row.closed ? [] : [new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder().setCustomId("time-request:close:" + row.id).setLabel("Close requests").setStyle(ButtonStyle.Secondary)
+  )], allowedMentions:{parse: [] as []}};
+}
+
+export async function handleTimeRequest(i: ModalSubmitInteraction | ButtonInteraction) {
+  try {
+    if (!i.guild) throw new UserError("Use this in a server.");
+    const guild = i.guild;
+    const closing = i.isButton();
+    if (closing && !i.memberPermissions?.has(permissions.Administrator)) throw new UserError("Only administrators can close time requests.");
+    await i.deferReply({flags: MessageFlags.Ephemeral});
+    const db = await timeDatabase();
+    const event = i.isModalSubmit() ? i.fields.getTextInputValue("event").trim().replace(/\s+/g," ") : "";
+    const slots = i.isModalSubmit() ? parseSlots(i.fields.getTextInputValue("times")) : [];
+    if (!closing && !event) throw new UserError("Enter an event name.");
+    const config = closing ? undefined : await getSuggestionConfig(guild.id);
+    if (!closing && !config) throw new UserError("Ask an administrator to configure /config suggestions.");
+    await db.begin(async tx => {
+      if (!closing) await tx`INSERT INTO event_time_requests (id,guild,event_key,event_name,channel_id)
+        VALUES (${crypto.randomUUID()},${guild.id},${event.toLowerCase()},${event},${config!.review_channel})
+        ON CONFLICT (guild,event_key) DO NOTHING`;
+      const rows = closing
+        ? await tx`SELECT * FROM event_time_requests WHERE id=${i.customId.split(":")[2]} AND guild=${guild.id} FOR UPDATE`
+        : await tx`SELECT * FROM event_time_requests WHERE guild=${guild.id} AND event_key=${event.toLowerCase()} FOR UPDATE`;
+      const row = rows[0] as TimeRequest | undefined;
+      if (!row) throw new UserError("Request not found.");
+      if (closing && i.isButton() && (row.message_id !== i.message.id || row.channel_id !== i.channelId)) throw new UserError("Invalid request message.");
+      if (row.closed) throw new UserError("Requests for this event have already closed.");
+      const channel = await channelFor(guild,row.channel_id);
+      if (closing) {
+        await tx`UPDATE event_time_requests SET closed=TRUE WHERE id=${row.id}`;
+        row.closed = true;
+      } else {
+        await tx`DELETE FROM event_time_choices WHERE request_id=${row.id} AND member_id=${i.user.id}`;
+        for (const slot of slots) await tx`INSERT INTO event_time_choices (request_id,member_id,slot) VALUES (${row.id},${i.user.id},${slot})`;
+      }
+      const counts = await tx`SELECT slot::text AS slot, COUNT(*)::text AS votes FROM event_time_choices
+        WHERE request_id=${row.id} GROUP BY slot ORDER BY COUNT(*) DESC, slot ASC` as {slot:string;votes:string}[];
+      const [result] = await tx`SELECT COUNT(DISTINCT member_id)::text AS total FROM event_time_choices WHERE request_id=${row.id}`;
+      const panel = timePanel(row,counts,Number(result.total));
+      let message = row.message_id ? await channel.messages.fetch(row.message_id).catch(() => null) : null;
+      if (message) await message.edit(panel);
+      else {
+        message = await channel.send(panel);
+        await tx`UPDATE event_time_requests SET message_id=${message.id} WHERE id=${row.id}`;
+      }
+    });
+    await i.editReply(closing ? "Time requests closed. Final results are displayed." : "Your requested times were saved. Submitting again for the same event replaces your previous times.");
+  } catch (error) { await fail(i,error); }
 }
