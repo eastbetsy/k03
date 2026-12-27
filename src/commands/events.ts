@@ -1,6 +1,6 @@
 import {
-  ActionRowBuilder, ButtonBuilder, ButtonStyle, GuildScheduledEventStatus,
-  MessageFlags, SlashCommandBuilder, type Guild, type GuildScheduledEvent,
+  ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, GuildScheduledEventStatus,
+  MessageFlags, SlashCommandBuilder, escapeMarkdown, type Guild, type GuildScheduledEvent,
   type ChatInputCommandInteraction, type ButtonInteraction,
 } from "discord.js";
 import { database } from "../storage/backlog";
@@ -52,7 +52,7 @@ export async function syncEvents(guild: Guild) {
     await db`UPDATE discord_event_archive SET status='Unavailable' WHERE guild=${guild.id} AND id=${row.id} AND status IN ('Upcoming','Current')`;
   }
 }
-const size = 5;
+const size = 12;
 async function render(guild: Guild, page: number) {
   const db = await eventDb();
   const all = await db`SELECT id,name,starts::text AS starts,status,channel_id FROM discord_event_archive WHERE guild=${guild.id}
@@ -65,67 +65,29 @@ async function render(guild: Guild, page: number) {
     const channel = guild.channels.cache.get(row.channel_id);
     return !!channel?.permissionsFor(guild.roles.everyone)?.has("ViewChannel");
   });
-  const widths = [17, 11, 11];
-  const segmenter = new Intl.Segmenter(undefined,{granularity:"grapheme"});
-  const glyphs = (s:string) => [...segmenter.segment(s)].map(x=>x.segment);
-  const width = (g:string) => /[\p{Extended_Pictographic}\p{Regional_Indicator}\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe10-\ufe6f\uff00-\uff60\uffe0-\uffe6]/u.test(g) ? 2 : 1;
-  const measure = (s:string) => glyphs(s).reduce((n,g)=>n+width(g),0);
-  function wrap(value:string,max:number) {
-    const clean=value.replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g," ").replace(/`/g,"ˋ").replace(/\s+/g," ").trim();
-    const lines:string[]=[]; let line="";
-    for (const word of clean.split(" ")) {
-      if (line && measure(line+" "+word)<=max) {line+=" "+word;continue;}
-      if(line){lines.push(line);line="";}
-      for(const g of glyphs(word)){
-        if(measure(line)+width(g)>max){lines.push(line);line="";}
-        line+=g;
-      }
-    }
-    if(line||!lines.length)lines.push(line);
-    return lines;
-  }
-  const border=(left:string,middle:string,right:string)=>left+widths.map(w=>"─".repeat(w)).join(middle)+right;
-  function row(values:string[]) {
-    const cells=values.map((v,n)=>wrap(v,widths[n]));
-    return Array.from({length:Math.max(...cells.map(c=>c.length))},(_,n)=>
-      "│"+cells.map((c,j)=>{const v=c[n]??"";return v+" ".repeat(Math.max(0,widths[j]-measure(v)));}).join("│")+"│");
-  }
-  const date = new Intl.DateTimeFormat("en-US",{timeZone:"America/New_York",month:"numeric",day:"numeric",year:"2-digit"});
-  const clock = new Intl.DateTimeFormat("en-US",{timeZone:"America/New_York",hour:"numeric",minute:"2-digit",hour12:true});
-  const top=border("┌","┬","┐"), middle=border("├","┼","┤"), bottom=border("└","┴","┘");
-  function makeTable(items: EventRow[]) {
-    const lines=[top,...row(["Event","Time (ET)","Status"]),middle];
-    for(const [n,event] of items.entries()){
-      const when=new Date(Number(event.starts)*1000);
-      if(n)lines.push(middle);
-      lines.push(...row([event.name,date.format(when)+" "+clock.format(when),event.status]));
-    }
-    if(!items.length)lines.push(...row(["No recorded events","—","—"]));
-    lines.push(bottom);
-    return lines.join("\n");
-  }
+  const pages = Math.max(1,Math.ceil(rows.length/size));
+  page = Math.max(0,Math.min(page,pages-1));
+  const items = rows.slice(page*size,(page+1)*size);
   const count = (s:string) => rows.filter(r=>r.status===s).length;
-  function body(items: EventRow[]) {
-    const links = items.map((row,index) => ["Current","Upcoming"].includes(row.status)
-      ? "["+(index+1)+"](https://discord.com/events/"+guild.id+"/"+row.id+") <t:"+row.starts+":f>" : null).filter(Boolean);
-    return "**✦  Server Events**\n"+"**Current:** "+count("Current")+"  ·  **Upcoming:** "+count("Upcoming")+"  ·  **Past / unavailable:** "+(rows.length-count("Current")-count("Upcoming"))+
-      "\n\n```\n"+makeTable(items)+"\n```"+(links.length ? "\n**Event links · local times (row numbers)**\n"+links.join("\n") : "");
-  }
-  // Keep the same layout and up to five events per page, but respect Discord's
-  // 2,000-character limit for normal message text even with long event names.
-  const groups:EventRow[][]=[];
-  let group:EventRow[]=[];
-  for(const item of rows){
-    if(group.length && (group.length>=size || body([...group,item]).length>1900)){
-      groups.push(group);group=[];
-    }
-    group.push(item);
-  }
-  if(group.length||!groups.length)groups.push(group);
-  const pages=groups.length;
-  page=Math.max(0,Math.min(page,pages-1));
-  const content=body(groups[page])+"\n-# Page "+(page+1)+" / "+pages+" · "+rows.length+" recorded events · Eastern time";
-  return {content,embeds:[],components: pages===1 ? [] : [new ActionRowBuilder<ButtonBuilder>().addComponents(
+  const sections = [
+    { title: "Current Events", matches: (r:EventRow)=>r.status==="Current" },
+    { title: "Upcoming Events", matches: (r:EventRow)=>r.status==="Upcoming" },
+    { title: "Past Events", matches: (r:EventRow)=>!["Current","Upcoming"].includes(r.status) },
+  ];
+  const blocks=sections.map(section=>{
+    const entries=items.filter(section.matches).map(event=>{
+      const name=escapeMarkdown(event.name);
+      const live=["Current","Upcoming"].includes(event.status);
+      const title=live ? "["+name+"](https://discord.com/events/"+guild.id+"/"+event.id+")" : name;
+      return "**"+title+"**\n<t:"+event.starts+":F>"+(live ? "" : " · "+event.status);
+    });
+    return entries.length ? "### "+section.title+"\n"+entries.join("\n\n") : "";
+  }).filter(Boolean);
+  const embed=new EmbedBuilder().setTitle("✦  Server Events").setColor(0xB8A1E3)
+    .setDescription("**Current:** "+count("Current")+"  ·  **Upcoming:** "+count("Upcoming")+"  ·  **Past:** "+(rows.length-count("Current")-count("Upcoming"))+
+      "\n\n"+(blocks.join("\n\n")||"No recorded events."))
+    .setFooter({text:"Page "+(page+1)+" / "+pages+" · "+rows.length+" recorded events · Times shown locally"});
+  return {content:"",embeds:[embed],components: pages===1 ? [] : [new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder().setCustomId("events-page:shared:"+(page-1)).setLabel("Previous").setStyle(ButtonStyle.Secondary).setDisabled(page===0),
     new ButtonBuilder().setCustomId("events-page:shared:"+(page+1)).setLabel("Next").setStyle(ButtonStyle.Secondary).setDisabled(page===pages-1)
   )],allowedMentions:{parse:[] as []}};
@@ -189,7 +151,7 @@ export async function handleEvents(i: ChatInputCommandInteraction) {
         ON CONFLICT(guild,channel_id) DO UPDATE SET message_id=EXCLUDED.message_id,page=0`;
       return message;
     });
-    await i.editReply({content:"Events table is live: "+message.url});
+    await i.editReply({content:"Events list is live: "+message.url});
   } catch(e) { console.error("Events lookup failed",e); await i.editReply("Unable to retrieve server events. Try again later."); }
 }
 export async function handleEventsPage(i: ButtonInteraction) {
