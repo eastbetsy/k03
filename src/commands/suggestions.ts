@@ -338,37 +338,94 @@ export async function handleTimeRequest(i: ModalSubmitInteraction | ButtonIntera
     if (!closing && !event) throw new UserError("Enter an event name.");
     const config = closing ? undefined : await getSuggestionConfig(guild.id);
     if (!closing && !config) throw new UserError("Ask an administrator to configure /config suggestions.");
-    await db.begin(async tx => {
+    // Save the request and votes before exposing an enabled close button.
+    // The message's stored ID is a second, independently verified lookup key.
+    const savedId = await db.begin(async tx => {
       if (!closing) await tx`INSERT INTO event_time_requests (id,guild,event_key,event_name,channel_id)
         VALUES (${crypto.randomUUID()},${guild.id},${eventId},${event},${config!.review_channel})
         ON CONFLICT (guild,event_key) DO NOTHING`;
-      const rows = closing
-        ? await tx`SELECT * FROM event_time_requests WHERE id=${i.customId.split(":")[2]} AND guild=${guild.id} FOR UPDATE`
-        : await tx`SELECT * FROM event_time_requests WHERE guild=${guild.id} AND event_key=${eventId} FOR UPDATE`;
+      let rows;
+      if (i.isButton()) {
+        const buttonId=i.customId.split(":")[2];
+        rows=await tx`SELECT * FROM event_time_requests WHERE id=${buttonId} AND guild=${guild.id} FOR UPDATE`;
+        if (!rows.length) {
+          rows=await tx`SELECT * FROM event_time_requests WHERE guild=${guild.id}
+            AND channel_id=${i.channelId} AND message_id=${i.message.id} FOR UPDATE`;
+          if (rows.length!==1) {
+            console.warn("Time request lookup failed", {guild:guild.id,channel:i.channelId,message:i.message.id,request:buttonId,matches:rows.length});
+            throw new UserError("This request message is not linked to a saved request. Submit the event times again to create a new request.");
+          }
+          console.warn("Recovered time request by message ID", {guild:guild.id,message:i.message.id,request:rows[0].id});
+        }
+      } else {
+        rows=await tx`SELECT * FROM event_time_requests WHERE guild=${guild.id} AND event_key=${eventId} FOR UPDATE`;
+      }
       const row = rows[0] as TimeRequest | undefined;
-      if (!row) throw new UserError("Request not found.");
-      if (closing && i.isButton() && (row.message_id !== i.message.id || row.channel_id !== i.channelId)) throw new UserError("Invalid request message.");
-      if (row.closed) throw new UserError("Requests for this event have already closed.");
-      if (!closing && row.event_name!==event) { await tx`UPDATE event_time_requests SET event_name=${event} WHERE id=${row.id}`; row.event_name=event; }
-      const channel = await channelFor(guild,row.channel_id);
+      if (!row) throw new UserError("Request could not be saved. Please try again.");
+      if (i.isButton() && (row.message_id !== i.message.id || row.channel_id !== i.channelId)) throw new UserError("Invalid request message.");
+      if (row.closed && !closing) throw new UserError("Requests for this event have already closed.");
+      if (!closing && row.event_name!==event) {
+        await tx`UPDATE event_time_requests SET event_name=${event} WHERE id=${row.id}`;
+      }
       if (closing) {
         await tx`UPDATE event_time_requests SET closed=TRUE WHERE id=${row.id}`;
-        row.closed = true;
       } else {
         await tx`DELETE FROM event_time_choices WHERE request_id=${row.id} AND member_id=${i.user.id}`;
         for (const slot of slots) await tx`INSERT INTO event_time_choices (request_id,member_id,slot) VALUES (${row.id},${i.user.id},${slot})`;
       }
-      const counts = await tx`SELECT slot::text AS slot, COUNT(*)::text AS votes FROM event_time_choices
-        WHERE request_id=${row.id} GROUP BY slot ORDER BY COUNT(*) DESC, slot ASC` as {slot:string;votes:string}[];
-      const [result] = await tx`SELECT COUNT(DISTINCT member_id)::text AS total FROM event_time_choices WHERE request_id=${row.id}`;
-      const panel = timePanel(row,counts,Number(result.total));
-      let message = row.message_id ? await channel.messages.fetch(row.message_id).catch(() => null) : null;
-      if (message) await message.edit(panel);
-      else {
-        message = await channel.send(panel);
-        await tx`UPDATE event_time_requests SET message_id=${message.id} WHERE id=${row.id}`;
-      }
+      return row.id;
     });
+    // Re-read committed data under a row lock so concurrent submissions cannot
+    // overwrite newer results. A new message is sent without active controls
+    // until its ID has also been committed.
+    let posted: {delete:()=>Promise<unknown>} | undefined;
+    let pendingMessageId: string | undefined;
+    try {
+      await db.begin(async tx => {
+        const [row] = await tx`SELECT * FROM event_time_requests WHERE id=${savedId} AND guild=${guild.id} FOR UPDATE` as TimeRequest[];
+        if (!row) throw new Error("Committed time request disappeared");
+        const channel = await channelFor(guild,row.channel_id);
+        const counts = await tx`SELECT slot::text AS slot, COUNT(*)::text AS votes FROM event_time_choices
+          WHERE request_id=${row.id} GROUP BY slot ORDER BY COUNT(*) DESC, slot ASC` as {slot:string;votes:string}[];
+        const [result] = await tx`SELECT COUNT(DISTINCT member_id)::text AS total FROM event_time_choices WHERE request_id=${row.id}`;
+        const panel = timePanel(row,counts,Number(result.total));
+        let message = null;
+        if (row.message_id) {
+          try { message=await channel.messages.fetch(row.message_id); }
+          catch(error) { if (Number((error as {code?:number}).code)!==10008) throw error; }
+        }
+        if (message) await message.edit(panel);
+        else {
+          if (closing) throw new Error("Request message disappeared during closing");
+          message = await channel.send({...panel,components:[]});
+          posted=message;
+          pendingMessageId=message.id;
+          await tx`UPDATE event_time_requests SET message_id=${message.id} WHERE id=${row.id}`;
+        }
+      });
+    } catch(error) {
+      if(posted) await posted.delete().catch(console.error);
+      console.error("Time request saved but panel update failed",error);
+      await i.editReply(closing ? "Requests are closed in the database, but the results message could not be updated. Try Close requests again to refresh it." : "Your times are saved, but the results message could not be updated. Submit again to refresh it.");
+      return;
+    }
+    if(pendingMessageId) {
+      try {
+        await db.begin(async tx=>{
+          const [row]=await tx`SELECT * FROM event_time_requests WHERE id=${savedId} AND guild=${guild.id} FOR UPDATE` as TimeRequest[];
+          if(!row || row.message_id!==pendingMessageId || row.closed) return;
+          const channel=await channelFor(guild,row.channel_id);
+          const message=await channel.messages.fetch(pendingMessageId);
+          await message.edit({components:[new ActionRowBuilder<ButtonBuilder>().addComponents(
+            new ButtonBuilder().setCustomId("time-request:close:"+row.id).setLabel("Close requests").setStyle(ButtonStyle.Secondary)
+          )]});
+        });
+      } catch(error) {
+        console.error("Time request saved but close button could not be enabled",error);
+        await i.editReply("Your times are saved. The results message was posted, but the close button could not be enabled. Submit again to refresh it.");
+        return;
+      }
+    }
     await i.editReply(closing ? "Time requests closed. Final results are displayed." : "Your requested times were saved. Submitting again for the same event replaces your previous times.");
   } catch (error) { await fail(i,error); }
 }
