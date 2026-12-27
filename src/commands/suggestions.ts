@@ -1,8 +1,8 @@
 import {
   ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, EmbedBuilder,
   MessageFlags, ModalBuilder, PermissionFlagsBits, SlashCommandBuilder, TextInputBuilder,
-  TextInputStyle, escapeMarkdown, type ChatInputCommandInteraction, type ButtonInteraction,
-  type ModalSubmitInteraction, type Guild,
+  TextInputStyle, StringSelectMenuBuilder, GuildScheduledEventStatus, escapeMarkdown, type ChatInputCommandInteraction, type ButtonInteraction,
+  type ModalSubmitInteraction, type StringSelectMenuInteraction, type Guild,
 } from "discord.js";
 import { categories } from "./backlog";
 import { database, getSuggestionConfig, saveSuggestionConfig, type BacklogCategory, type Suggestion } from "../storage/backlog";
@@ -21,7 +21,7 @@ export const configCommand = new SlashCommandBuilder()
 
 class UserError extends Error {}
 const permissions = PermissionFlagsBits;
-type ReplyInteraction = ChatInputCommandInteraction | ButtonInteraction | ModalSubmitInteraction;
+type ReplyInteraction = ChatInputCommandInteraction | ButtonInteraction | ModalSubmitInteraction | StringSelectMenuInteraction;
 
 async function fail(i: ReplyInteraction, error: unknown) {
   if (!(error instanceof UserError)) console.error("Suggestion action failed", error);
@@ -83,11 +83,26 @@ export async function handleSuggestions(i: ChatInputCommandInteraction) {
   try {
     if (!i.guildId) throw new UserError("Use this command in a server.");
     if (i.options.getSubcommand() === "time") {
-      await i.showModal(new ModalBuilder().setCustomId("time-request:submit").setTitle("Request Event Times")
-        .addComponents(
-          new ActionRowBuilder<TextInputBuilder>().addComponents(new TextInputBuilder().setCustomId("event").setLabel("Event name (include date if recurring)").setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(100)),
-          new ActionRowBuilder<TextInputBuilder>().addComponents(new TextInputBuilder().setCustomId("times").setLabel("Alternative times (one per line)").setStyle(TextInputStyle.Paragraph).setPlaceholder("January 2, 7 PM ET\nSaturday, 6 PM GMT\nJanuary 4, 8:30 PM KST").setRequired(true).setMaxLength(1000))
-        ));
+      await i.deferReply({flags: MessageFlags.Ephemeral});
+      if (!i.guild) throw new UserError("Use this command in a server.");
+      const member = await i.guild.members.fetch(i.user.id);
+      const events = await i.guild.scheduledEvents.fetch({cache:false});
+      const choices = [...events.values()].filter(event =>
+        event.status === GuildScheduledEventStatus.Scheduled &&
+        (!event.channelId || i.guild!.channels.cache.get(event.channelId)?.permissionsFor(member)?.has(permissions.ViewChannel))
+      ).sort((a,b)=>(a.scheduledStartTimestamp??0)-(b.scheduledStartTimestamp??0));
+      if (!choices.length) throw new UserError("There are no upcoming events to select right now.");
+      const groups = [];
+      for (let n=0;n<choices.length;n+=25) {
+        const menu = new StringSelectMenuBuilder().setCustomId("time-request:select:"+i.user.id+":"+n)
+          .setPlaceholder(choices.length>25 ? "Select an event ("+(n+1)+"–"+Math.min(n+25,choices.length)+")" : "Choose an event");
+        menu.addOptions(choices.slice(n,n+25).map(event=>({
+          label:event.name.slice(0,100),value:event.id,
+          description:event.scheduledStartAt ? new Intl.DateTimeFormat("en-US",{timeZone:"America/New_York",month:"short",day:"numeric",hour:"numeric",minute:"2-digit",timeZoneName:"short"}).format(event.scheduledStartAt) : "Upcoming event"
+        })));
+        groups.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(menu));
+      }
+      await i.editReply({content:"**Which event would you like to request a different time for?**",components:groups.slice(0,5)});
       return;
     }
     const labels = { netflix: "Netflix", youtube: "YouTube Premium", kdrama: "K-Drama", other: "Other" };
@@ -98,6 +113,18 @@ export async function handleSuggestions(i: ChatInputCommandInteraction) {
     );
     await i.reply({ content: "**Suggest a movie or show**\nChoose a category below.", components: [buttons], flags: MessageFlags.Ephemeral });
   } catch (error) { await fail(i, error); }
+}
+
+export async function handleTimeEventSelect(i: StringSelectMenuInteraction) {
+  try {
+    const [, , owner] = i.customId.split(":");
+    if (!i.guild || owner!==i.user.id) throw new UserError("This event selection is not available to you.");
+    await i.showModal(new ModalBuilder().setCustomId("time-request:submit:"+i.values[0]).setTitle("Request Event Times")
+      .addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(
+        new TextInputBuilder().setCustomId("times").setLabel("Alternative times (one per line)").setStyle(TextInputStyle.Paragraph)
+          .setPlaceholder("January 2, 7 PM ET\nSaturday, 6 PM GMT\nJanuary 4, 8:30 PM KST").setRequired(true).setMaxLength(1000)
+      )));
+  } catch(error) { await fail(i,error); }
 }
 
 export async function handleSuggestionCategory(i: ButtonInteraction) {
@@ -282,7 +309,7 @@ function timePanel(row: TimeRequest, counts: {slot: string; votes: string}[], to
     .setDescription(escapeMarkdown(row.event_name) + "\n\n" + total + " member(s) responded.\n\n" +
       (lines.join("\n\n") || "No times submitted.") +
       (counts.length > 20 ? "\n\nShowing top 20 of " + counts.length + " proposed times." : ""))
-    .setFooter({text: row.closed ? "Requests closed" : "Members: /suggestions time · use the same event name"});
+    .setFooter({text: row.closed ? "Requests closed" : "Members: /suggestions time · select the event"});
   return {embeds:[embed], components: row.closed ? [] : [new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder().setCustomId("time-request:close:" + row.id).setLabel("Close requests").setStyle(ButtonStyle.Secondary)
   )], allowedMentions:{parse: [] as []}};
@@ -296,22 +323,30 @@ export async function handleTimeRequest(i: ModalSubmitInteraction | ButtonIntera
     if (closing && !i.memberPermissions?.has(permissions.Administrator)) throw new UserError("Only administrators can close time requests.");
     await i.deferReply({flags: MessageFlags.Ephemeral});
     const db = await timeDatabase();
-    const event = i.isModalSubmit() ? i.fields.getTextInputValue("event").trim().replace(/\s+/g," ") : "";
+    const eventId = i.isModalSubmit() ? i.customId.split(":")[2] : "";
+    const selected = !closing && eventId ? await guild.scheduledEvents.fetch(eventId).catch(()=>null) : null;
+    if (!closing && (!selected || selected.status!==GuildScheduledEventStatus.Scheduled)) throw new UserError("This event is no longer available. Run /suggestions time again.");
+    if (selected?.channelId) {
+      const member = await guild.members.fetch(i.user.id);
+      if (!guild.channels.cache.get(selected.channelId)?.permissionsFor(member)?.has(permissions.ViewChannel)) throw new UserError("This event is not available to you.");
+    }
+    const event = selected?.name ?? "";
     const slots = i.isModalSubmit() ? parseSlots(i.fields.getTextInputValue("times")) : [];
     if (!closing && !event) throw new UserError("Enter an event name.");
     const config = closing ? undefined : await getSuggestionConfig(guild.id);
     if (!closing && !config) throw new UserError("Ask an administrator to configure /config suggestions.");
     await db.begin(async tx => {
       if (!closing) await tx`INSERT INTO event_time_requests (id,guild,event_key,event_name,channel_id)
-        VALUES (${crypto.randomUUID()},${guild.id},${event.toLowerCase()},${event},${config!.review_channel})
+        VALUES (${crypto.randomUUID()},${guild.id},${eventId},${event},${config!.review_channel})
         ON CONFLICT (guild,event_key) DO NOTHING`;
       const rows = closing
         ? await tx`SELECT * FROM event_time_requests WHERE id=${i.customId.split(":")[2]} AND guild=${guild.id} FOR UPDATE`
-        : await tx`SELECT * FROM event_time_requests WHERE guild=${guild.id} AND event_key=${event.toLowerCase()} FOR UPDATE`;
+        : await tx`SELECT * FROM event_time_requests WHERE guild=${guild.id} AND event_key=${eventId} FOR UPDATE`;
       const row = rows[0] as TimeRequest | undefined;
       if (!row) throw new UserError("Request not found.");
       if (closing && i.isButton() && (row.message_id !== i.message.id || row.channel_id !== i.channelId)) throw new UserError("Invalid request message.");
       if (row.closed) throw new UserError("Requests for this event have already closed.");
+      if (!closing && row.event_name!==event) { await tx`UPDATE event_time_requests SET event_name=${event} WHERE id=${row.id}`; row.event_name=event; }
       const channel = await channelFor(guild,row.channel_id);
       if (closing) {
         await tx`UPDATE event_time_requests SET closed=TRUE WHERE id=${row.id}`;
