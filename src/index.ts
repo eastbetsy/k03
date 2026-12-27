@@ -1,6 +1,6 @@
 import { Client, GatewayIntentBits, Events } from "discord.js";
 import { environment } from "./config/environment";
-import { handleEvents, handleEventsPage, recordEvent, syncEvents } from "./commands/events";
+import { handleEvents, handleEventsPage, recordAndRefreshEvent, refreshEventTables } from "./commands/events";
 import { onReady } from "./events/ready";
 import { handleBacklog, handleBacklogView } from "./commands/backlog";
 import { handleConfig, handleSuggestions, handleSuggestionCategory, handleSuggestionForm, handleSuggestionReview, handleTimeRequest } from "./commands/suggestions";
@@ -33,11 +33,11 @@ client.on(Events.InteractionCreate, interaction => {
     void handleSuggestionReview(interaction).catch(console.error);
   }
 });
-client.on(Events.GuildScheduledEventCreate, event => { void recordEvent(event).catch(console.error); });
-client.on(Events.GuildScheduledEventUpdate, (_old, event) => { void recordEvent(event).catch(console.error); });
-client.on(Events.GuildScheduledEventDelete, event => { void recordEvent(event, true).catch(console.error); });
+client.on(Events.GuildScheduledEventCreate, event => { void recordAndRefreshEvent(event).catch(console.error); });
+client.on(Events.GuildScheduledEventUpdate, (_old, event) => { void recordAndRefreshEvent(event).catch(console.error); });
+client.on(Events.GuildScheduledEventDelete, event => { void recordAndRefreshEvent(event, true).catch(console.error); });
 client.once(Events.ClientReady, c => {
-  for (const guild of c.guilds.cache.values()) void syncEvents(guild).catch(console.error);
+  for (const guild of c.guilds.cache.values()) void refreshEventTables(guild).catch(console.error);
 });
-client.on(Events.GuildCreate, guild => { void syncEvents(guild).catch(console.error); });
+client.on(Events.GuildCreate, guild => { void refreshEventTables(guild).catch(console.error); });
 await client.login(environment.token);
