@@ -320,8 +320,11 @@ export async function handleTimeRequest(i: ModalSubmitInteraction | ButtonIntera
     if (!i.guild) throw new UserError("Use this in a server.");
     const guild = i.guild;
     const closing = i.isButton();
-    if (closing && !i.memberPermissions?.has(permissions.Administrator)) throw new UserError("Only administrators can close time requests.");
     await i.deferReply({flags: MessageFlags.Ephemeral});
+    if (closing) {
+      const member = await guild.members.fetch({user:i.user.id,force:true});
+      if (!member.roles.cache.has("1567763379488039042")) throw new UserError("Only the Co-owner role can close time requests.");
+    }
     const db = await timeDatabase();
     const eventId = i.isModalSubmit() ? i.customId.split(":")[2] : "";
     const selected = !closing && eventId ? await guild.scheduledEvents.fetch(eventId).catch(()=>null) : null;
