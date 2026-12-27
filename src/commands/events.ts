@@ -1,5 +1,5 @@
 import {
-  ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, GuildScheduledEventStatus,
+  ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, GuildScheduledEventStatus,
   MessageFlags, SlashCommandBuilder, type Guild, type GuildScheduledEvent,
   type ChatInputCommandInteraction, type ButtonInteraction,
 } from "discord.js";
@@ -68,25 +68,26 @@ async function render(guild: Guild, page: number) {
   const pages = Math.max(1,Math.ceil(rows.length/size));
   page = Math.max(0,Math.min(page,pages-1));
   const items = rows.slice(page*size,(page+1)*size);
-  // Discord does not render Markdown tables. Use a fixed-width table instead.
-  const cell = (value: string, width: number) => {
-    const chars = Array.from(value.replace(/[\x00-\x1f\x7f`]/g, " ").replace(/\s+/g," ").trim());
-    const clipped = chars.length > width ? chars.slice(0,width-1).join("")+"…" : chars.join("");
-    return clipped.padEnd(width," ");
-  };
-  const date = new Intl.DateTimeFormat("en-US", {timeZone:"America/New_York",month:"short",day:"2-digit",year:"2-digit",hour:"numeric",minute:"2-digit",hour12:true});
-  const header = cell("Event",25)+" | "+cell("Date / time (ET)",22)+" | Status";
-  const divider = "-".repeat(25)+"-+-"+"-".repeat(22)+"-+-"+"-".repeat(11);
-  const table = [header,divider,...items.map(row => cell(row.name,25)+" | "+cell(date.format(new Date(Number(row.starts)*1000)),22)+" | "+row.status)].join("\n");
+  const cell = (value: string) => value.replace(/[\x00-\x1f\x7f]/g," ").trim()
+    .replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;")
+    .replace(/[\\|`*_\[\]~]/g,"\\$&");
+  const date = new Intl.DateTimeFormat("en-US", {timeZone:"America/New_York",month:"short",day:"numeric",year:"numeric",hour:"numeric",minute:"2-digit",hour12:true});
+  const table = [
+    "| Event | Date & Time (ET) | Status |",
+    "| --- | --- | --- |",
+    ...items.map(row => "| "+cell(row.name)+" | "+cell(date.format(new Date(Number(row.starts)*1000)))+" | "+cell(row.status)+" |"),
+    ...(!items.length ? ["| No recorded events | — | — |"] : [])
+  ].join("\n");
+  const file = new AttachmentBuilder(Buffer.from(table+"\n","utf8"),{name:"events.md"});
   const links = items.map((row,index) => ["Current","Upcoming"].includes(row.status)
     ? "["+(index+1)+"](https://discord.com/events/"+guild.id+"/"+row.id+") <t:"+row.starts+":f>" : null).filter(Boolean);
   const count = (s:string) => rows.filter(r=>r.status===s).length;
   const embed = new EmbedBuilder().setTitle("✦  Server Events").setColor(0xB8A1E3)
     .setDescription("**Current:** "+count("Current")+"  ·  **Upcoming:** "+count("Upcoming")+"  ·  **Past / unavailable:** "+(rows.length-count("Current")-count("Upcoming"))+
-      (rows.length ? "\n\n```\n"+table+"\n```" : "\n\nNo recorded events."))
+      (rows.length ? "" : "\n\nNo recorded events."))
     .setFooter({text:"Page "+(page+1)+" / "+pages+" · "+rows.length+" recorded events · Eastern time"});
   if (links.length) embed.addFields({name:"Event links · local times (row numbers)",value:links.join("\n")});
-  return {embeds:[embed],components: pages===1 ? [] : [new ActionRowBuilder<ButtonBuilder>().addComponents(
+  return {embeds:[embed],files:[file],components: pages===1 ? [] : [new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder().setCustomId("events-page:shared:"+(page-1)).setLabel("Previous").setStyle(ButtonStyle.Secondary).setDisabled(page===0),
     new ButtonBuilder().setCustomId("events-page:shared:"+(page+1)).setLabel("Next").setStyle(ButtonStyle.Secondary).setDisabled(page===pages-1)
   )],allowedMentions:{parse:[] as []}};
@@ -107,7 +108,7 @@ async function editTables(guild: Guild) {
       const channel = await guild.channels.fetch(table.channel_id);
       if (!channel?.isTextBased() || !("messages" in channel)) continue;
       const message = await channel.messages.fetch(table.message_id);
-      await message.edit(await render(guild,Number(table.page)));
+      await message.edit({...await render(guild,Number(table.page)),attachments:[]});
     } catch(e) {
       // Only forget a confirmed deleted message/channel; never create replacements automatically.
       if ([10008,10003].includes(Number((e as {code?:number}).code))) {
@@ -145,7 +146,7 @@ export async function handleEvents(i: ChatInputCommandInteraction) {
         existing=pins.find(m=>m.author.id===i.client.user.id && m.embeds.some(embed=>embed.title==="✦  Server Events"))??null;
       }
       const panel=await render(guild,0);
-      const message=existing ? await existing.edit(panel) : await channel.send(panel);
+      const message=existing ? await existing.edit({...panel,attachments:[]}) : await channel.send(panel);
       await db`INSERT INTO discord_event_tables (guild,channel_id,message_id,page) VALUES (${guild.id},${channel.id},${message.id},0)
         ON CONFLICT(guild,channel_id) DO UPDATE SET message_id=EXCLUDED.message_id,page=0`;
       return message;
@@ -164,7 +165,7 @@ export async function handleEventsPage(i: ButtonInteraction) {
     await serialized(guild,async()=>{
       const db=await eventDb();
       const panel=await render(guild,Number(page)||0);
-      await i.message.edit(panel);
+      await i.message.edit({...panel,attachments:[]});
       await db`UPDATE discord_event_tables SET page=${Math.max(0,Number(page)||0)} WHERE guild=${guild.id} AND channel_id=${i.channelId} AND message_id=${i.message.id}`;
     });
   } catch(e) { console.error("Events page failed",e); await i.followUp({content:"Unable to load this page.",flags:MessageFlags.Ephemeral}); }
