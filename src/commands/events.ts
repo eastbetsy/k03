@@ -1,6 +1,6 @@
 import {
   ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, GuildScheduledEventStatus,
-  MessageFlags, SlashCommandBuilder, escapeMarkdown, type Guild, type GuildScheduledEvent,
+  MessageFlags, SlashCommandBuilder, type Guild, type GuildScheduledEvent,
   type ChatInputCommandInteraction, type ButtonInteraction,
 } from "discord.js";
 import { database } from "../storage/backlog";
@@ -68,16 +68,24 @@ async function render(guild: Guild, page: number) {
   const pages = Math.max(1,Math.ceil(rows.length/size));
   page = Math.max(0,Math.min(page,pages-1));
   const items = rows.slice(page*size,(page+1)*size);
-  const fields = items.map(row => ({
-    name: escapeMarkdown(row.name).slice(0,256),
-    value: row.status + "  •  <t:" + row.starts + ":f>" +
-      (["Current","Upcoming"].includes(row.status) ? "  •  [Event](https://discord.com/events/"+guild.id+"/"+row.id+")" : ""),
-  }));
+  // Discord does not render Markdown tables. Use a fixed-width table instead.
+  const cell = (value: string, width: number) => {
+    const chars = Array.from(value.replace(/[\x00-\x1f\x7f`]/g, " ").replace(/\s+/g," ").trim());
+    const clipped = chars.length > width ? chars.slice(0,width-1).join("")+"…" : chars.join("");
+    return clipped.padEnd(width," ");
+  };
+  const date = new Intl.DateTimeFormat("en-US", {timeZone:"America/New_York",month:"short",day:"2-digit",year:"2-digit",hour:"numeric",minute:"2-digit",hour12:true});
+  const header = cell("Event",25)+" | "+cell("Date / time (ET)",22)+" | Status";
+  const divider = "-".repeat(25)+"-+-"+"-".repeat(22)+"-+-"+"-".repeat(11);
+  const table = [header,divider,...items.map(row => cell(row.name,25)+" | "+cell(date.format(new Date(Number(row.starts)*1000)),22)+" | "+row.status)].join("\n");
+  const links = items.map((row,index) => ["Current","Upcoming"].includes(row.status)
+    ? "["+(index+1)+"](https://discord.com/events/"+guild.id+"/"+row.id+") <t:"+row.starts+":f>" : null).filter(Boolean);
   const count = (s:string) => rows.filter(r=>r.status===s).length;
   const embed = new EmbedBuilder().setTitle("✦  Server Events").setColor(0xB8A1E3)
     .setDescription("**Current:** "+count("Current")+"  ·  **Upcoming:** "+count("Upcoming")+"  ·  **Past / unavailable:** "+(rows.length-count("Current")-count("Upcoming"))+
-      "\n"+(rows.length ? "" : "\nNo recorded events."))
-    .addFields(fields).setFooter({text:"Page "+(page+1)+" / "+pages+" · "+rows.length+" recorded events · Times shown locally"});
+      (rows.length ? "\n\n```\n"+table+"\n```" : "\n\nNo recorded events."))
+    .setFooter({text:"Page "+(page+1)+" / "+pages+" · "+rows.length+" recorded events · Eastern time"});
+  if (links.length) embed.addFields({name:"Event links · local times (row numbers)",value:links.join("\n")});
   return {embeds:[embed],components: pages===1 ? [] : [new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder().setCustomId("events-page:shared:"+(page-1)).setLabel("Previous").setStyle(ButtonStyle.Secondary).setDisabled(page===0),
     new ButtonBuilder().setCustomId("events-page:shared:"+(page+1)).setLabel("Next").setStyle(ButtonStyle.Secondary).setDisabled(page===pages-1)
