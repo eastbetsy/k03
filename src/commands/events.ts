@@ -68,7 +68,7 @@ async function render(guild: Guild, page: number) {
   const pages = Math.max(1,Math.ceil(rows.length/size));
   page = Math.max(0,Math.min(page,pages-1));
   const items = rows.slice(page*size,(page+1)*size);
-  const widths = [21, 15, 11];
+  const widths = [17, 11, 11];
   const segmenter = new Intl.Segmenter(undefined,{granularity:"grapheme"});
   const glyphs = (s:string) => [...segmenter.segment(s)].map(x=>x.segment);
   const width = (g:string) => /[\p{Extended_Pictographic}\p{Regional_Indicator}\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe10-\ufe6f\uff00-\uff60\uffe0-\uffe6]/u.test(g) ? 2 : 1;
@@ -87,16 +87,16 @@ async function render(guild: Guild, page: number) {
     if(line||!lines.length)lines.push(line);
     return lines;
   }
-  const border=(left:string,middle:string,right:string)=>left+widths.map(w=>"─".repeat(w+2)).join(middle)+right;
+  const border=(left:string,middle:string,right:string)=>left+widths.map(w=>"─".repeat(w)).join(middle)+right;
   function row(values:string[]) {
     const cells=values.map((v,n)=>wrap(v,widths[n]));
     return Array.from({length:Math.max(...cells.map(c=>c.length))},(_,n)=>
-      "│"+cells.map((c,j)=>{const v=c[n]??"";return " "+v+" ".repeat(Math.max(0,widths[j]-measure(v)))+" ";}).join("│")+"│");
+      "│"+cells.map((c,j)=>{const v=c[n]??"";return v+" ".repeat(Math.max(0,widths[j]-measure(v)));}).join("│")+"│");
   }
-  const date = new Intl.DateTimeFormat("en-US",{timeZone:"America/New_York",month:"short",day:"numeric",year:"2-digit"});
+  const date = new Intl.DateTimeFormat("en-US",{timeZone:"America/New_York",month:"numeric",day:"numeric",year:"2-digit"});
   const clock = new Intl.DateTimeFormat("en-US",{timeZone:"America/New_York",hour:"numeric",minute:"2-digit",hour12:true});
   const top=border("┌","┬","┐"), middle=border("├","┼","┤"), bottom=border("└","┴","┘");
-  const lines=[top,...row(["Event","Date / Time ET","Status"]),middle];
+  const lines=[top,...row(["Event","Time (ET)","Status"]),middle];
   for(const [n,event] of items.entries()){
     const when=new Date(Number(event.starts)*1000);
     if(n)lines.push(middle);
