@@ -1,5 +1,5 @@
 import {
-  ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, GuildScheduledEventStatus,
+  ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, GuildScheduledEventStatus,
   MessageFlags, SlashCommandBuilder, type Guild, type GuildScheduledEvent,
   type ChatInputCommandInteraction, type ButtonInteraction,
 } from "discord.js";
@@ -52,7 +52,7 @@ export async function syncEvents(guild: Guild) {
     await db`UPDATE discord_event_archive SET status='Unavailable' WHERE guild=${guild.id} AND id=${row.id} AND status IN ('Upcoming','Current')`;
   }
 }
-const size = 12;
+const size = 5;
 async function render(guild: Guild, page: number) {
   const db = await eventDb();
   const all = await db`SELECT id,name,starts::text AS starts,status,channel_id FROM discord_event_archive WHERE guild=${guild.id}
@@ -68,26 +68,52 @@ async function render(guild: Guild, page: number) {
   const pages = Math.max(1,Math.ceil(rows.length/size));
   page = Math.max(0,Math.min(page,pages-1));
   const items = rows.slice(page*size,(page+1)*size);
-  const cell = (value: string) => value.replace(/[\x00-\x1f\x7f]/g," ").trim()
-    .replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;")
-    .replace(/[\\|`*_\[\]~]/g,"\\$&");
-  const date = new Intl.DateTimeFormat("en-US", {timeZone:"America/New_York",month:"short",day:"numeric",year:"numeric",hour:"numeric",minute:"2-digit",hour12:true});
-  const table = [
-    "| Event | Date & Time (ET) | Status |",
-    "| --- | --- | --- |",
-    ...items.map(row => "| "+cell(row.name)+" | "+cell(date.format(new Date(Number(row.starts)*1000)))+" | "+cell(row.status)+" |"),
-    ...(!items.length ? ["| No recorded events | — | — |"] : [])
-  ].join("\n");
-  const file = new AttachmentBuilder(Buffer.from(table+"\n","utf8"),{name:"events.md"});
+  const widths = [21, 15, 11];
+  const segmenter = new Intl.Segmenter(undefined,{granularity:"grapheme"});
+  const glyphs = (s:string) => [...segmenter.segment(s)].map(x=>x.segment);
+  const width = (g:string) => /[\p{Extended_Pictographic}\p{Regional_Indicator}\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe10-\ufe6f\uff00-\uff60\uffe0-\uffe6]/u.test(g) ? 2 : 1;
+  const measure = (s:string) => glyphs(s).reduce((n,g)=>n+width(g),0);
+  function wrap(value:string,max:number) {
+    const clean=value.replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g," ").replace(/`/g,"ˋ").replace(/\s+/g," ").trim();
+    const lines:string[]=[]; let line="";
+    for (const word of clean.split(" ")) {
+      if (line && measure(line+" "+word)<=max) {line+=" "+word;continue;}
+      if(line){lines.push(line);line="";}
+      for(const g of glyphs(word)){
+        if(measure(line)+width(g)>max){lines.push(line);line="";}
+        line+=g;
+      }
+    }
+    if(line||!lines.length)lines.push(line);
+    return lines;
+  }
+  const border=(left:string,middle:string,right:string)=>left+widths.map(w=>"─".repeat(w+2)).join(middle)+right;
+  function row(values:string[]) {
+    const cells=values.map((v,n)=>wrap(v,widths[n]));
+    return Array.from({length:Math.max(...cells.map(c=>c.length))},(_,n)=>
+      "│"+cells.map((c,j)=>{const v=c[n]??"";return " "+v+" ".repeat(Math.max(0,widths[j]-measure(v)))+" ";}).join("│")+"│");
+  }
+  const date = new Intl.DateTimeFormat("en-US",{timeZone:"America/New_York",month:"short",day:"numeric",year:"2-digit"});
+  const clock = new Intl.DateTimeFormat("en-US",{timeZone:"America/New_York",hour:"numeric",minute:"2-digit",hour12:true});
+  const top=border("┌","┬","┐"), middle=border("├","┼","┤"), bottom=border("└","┴","┘");
+  const lines=[top,...row(["Event","Date / Time ET","Status"]),middle];
+  for(const [n,event] of items.entries()){
+    const when=new Date(Number(event.starts)*1000);
+    if(n)lines.push(middle);
+    lines.push(...row([event.name,date.format(when)+" "+clock.format(when),event.status]));
+  }
+  if(!items.length)lines.push(...row(["No recorded events","—","—"]));
+  lines.push(bottom);
+  const table=lines.join("\n");
   const links = items.map((row,index) => ["Current","Upcoming"].includes(row.status)
     ? "["+(index+1)+"](https://discord.com/events/"+guild.id+"/"+row.id+") <t:"+row.starts+":f>" : null).filter(Boolean);
   const count = (s:string) => rows.filter(r=>r.status===s).length;
   const embed = new EmbedBuilder().setTitle("✦  Server Events").setColor(0xB8A1E3)
     .setDescription("**Current:** "+count("Current")+"  ·  **Upcoming:** "+count("Upcoming")+"  ·  **Past / unavailable:** "+(rows.length-count("Current")-count("Upcoming"))+
-      (rows.length ? "" : "\n\nNo recorded events."))
+      "\n\n```\n"+table+"\n```")
     .setFooter({text:"Page "+(page+1)+" / "+pages+" · "+rows.length+" recorded events · Eastern time"});
   if (links.length) embed.addFields({name:"Event links · local times (row numbers)",value:links.join("\n")});
-  return {embeds:[embed],files:[file],components: pages===1 ? [] : [new ActionRowBuilder<ButtonBuilder>().addComponents(
+  return {embeds:[embed],components: pages===1 ? [] : [new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder().setCustomId("events-page:shared:"+(page-1)).setLabel("Previous").setStyle(ButtonStyle.Secondary).setDisabled(page===0),
     new ButtonBuilder().setCustomId("events-page:shared:"+(page+1)).setLabel("Next").setStyle(ButtonStyle.Secondary).setDisabled(page===pages-1)
   )],allowedMentions:{parse:[] as []}};
