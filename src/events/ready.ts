@@ -1,9 +1,10 @@
 import { type Client } from "discord.js";
+import { eventsCommand } from "../commands/events";
 import { backlogCommand } from "../commands/backlog";
 import { suggestionsCommand, configCommand } from "../commands/suggestions";
 
 export async function onReady(client: Client<true>) {
-  for (const command of [backlogCommand, suggestionsCommand, configCommand]) {
+  for (const command of [backlogCommand, suggestionsCommand, configCommand, eventsCommand]) {
     await client.application.commands.create(command.toJSON());
   }
   const retired = new Set(["sorting", "staffapp"]);
