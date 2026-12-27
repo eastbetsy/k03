@@ -3,7 +3,7 @@ import { environment } from "./config/environment";
 import { handleEvents, handleEventsPage, recordAndRefreshEvent, refreshEventTables } from "./commands/events";
 import { onReady } from "./events/ready";
 import { handleBacklog, handleBacklogView } from "./commands/backlog";
-import { handleConfig, handleSuggestions, handleSuggestionCategory, handleSuggestionForm, handleSuggestionReview, handleTimeRequest } from "./commands/suggestions";
+import { handleConfig, handleSuggestions, handleSuggestionCategory, handleSuggestionForm, handleSuggestionReview, handleTimeRequest, handleTimeEventSelect } from "./commands/suggestions";
 
 const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildScheduledEvents] });
 client.once(Events.ClientReady, c => {
@@ -21,7 +21,9 @@ client.on(Events.InteractionCreate, interaction => {
     if (interaction.commandName === "config") void handleConfig(interaction).catch(console.error);
   } else if (interaction.isButton() && interaction.customId.startsWith("events-page:")) {
     void handleEventsPage(interaction).catch(console.error);
-  } else if ((interaction.isModalSubmit() && interaction.customId === "time-request:submit") || (interaction.isButton() && interaction.customId.startsWith("time-request:close:"))) {
+  } else if (interaction.isStringSelectMenu() && interaction.customId.startsWith("time-request:select:")) {
+    void handleTimeEventSelect(interaction).catch(console.error);
+  } else if ((interaction.isModalSubmit() && interaction.customId.startsWith("time-request:submit:")) || (interaction.isButton() && interaction.customId.startsWith("time-request:close:"))) {
     void handleTimeRequest(interaction).catch(console.error);
   } else if ((interaction.isButton() || interaction.isStringSelectMenu()) && interaction.customId.startsWith("backlog-view:")) {
     void handleBacklogView(interaction).catch(console.error);
