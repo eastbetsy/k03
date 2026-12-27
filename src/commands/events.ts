@@ -83,7 +83,7 @@ async function render(i: ChatInputCommandInteraction | ButtonInteraction, page: 
 }
 export async function handleEvents(i: ChatInputCommandInteraction) {
   if (!i.guild) { await i.reply({content:"Use this command in a server.",flags:MessageFlags.Ephemeral}); return; }
-  await i.deferReply({flags:MessageFlags.Ephemeral});
+  await i.deferReply();
   try {
     await syncEvents(i.guild);
     await i.editReply(await render(i,0));
